@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Marginalia</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header>
+    <h1>Marginalia</h1>
+  </header>
+
+  <section id="paper" hidden>
+    <div class="p-head">
+      <span class="label">Note for the paper in this tab</span>
+      <button id="p-unlink" type="button" title="Stop showing this paper's note in this tab">Not this paper</button>
+    </div>
+    <iframe id="p-editor" title="Note editor"></iframe>
+    <div id="p-resize" title="Drag to resize"></div>
+  </section>
+
+  <section id="hint">
+    Click a paper's link in a Google Scholar result (its title, <b>[PDF]</b> or
+    library link) and its note will appear here.
+  </section>
+
+  <h2>All notes</h2>
+  <input id="search" type="search" placeholder="Search notes, titles, authors…">
+  <ul id="list"></ul>
+  <p id="empty" hidden>No notes yet.</p>
+
+  <footer>
+    <span id="count"></span>
+    <button id="export" type="button">Export</button>
+    <button id="import" type="button">Import</button>
+    <input id="file" type="file" accept="application/json,.json" hidden>
+  </footer>
+
+  <div class="settings">
+    <div id="sync-status"></div>
+    <label><input type="checkbox" id="visible"> Show notes on Scholar pages</label>
+    <label><input type="checkbox" id="autoPanel"> Open this panel when I click a paper</label>
+    <p id="file-warn" hidden>
+      ⚠ Notes can't follow downloaded PDFs yet. Open <code>chrome://extensions</code> →
+      Marginalia → <b>Details</b> and turn on <b>Allow access to file URLs</b>.
+    </p>
+  </div>
+
+  <details id="debug">
+    <summary>Troubleshooting log</summary>
+    <pre id="log">(nothing yet)</pre>
+    <button id="copy-log" type="button">Copy log</button>
+  </details>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>

@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Marginalia</title>
+  <link rel="stylesheet" href="lib/katex/katex.min.css">
+  <link rel="stylesheet" href="editor.css">
+</head>
+<body>
+  <header class="top">
+    <div class="paper">
+      <a id="title" target="_blank" title="Open in Google Scholar"></a>
+      <div id="authors"></div>
+    </div>
+    <div class="top-actions">
+      <span id="status"></span>
+      <button id="open-tab" class="icon" type="button" title="Open in its own tab">⤢</button>
+      <button id="delete" class="icon" type="button" title="Delete note">🗑</button>
+      <button id="close" class="icon" type="button" title="Close (Esc)">✕</button>
+    </div>
+  </header>
+
+  <main id="split">
+    <section id="summary-pane">
+      <label for="summary">Summary <span class="hint">— shown on the Scholar page</span></label>
+      <textarea id="summary" placeholder="Key takeaway in a line or two…" spellcheck="true"></textarea>
+    </section>
+
+    <div id="splitter" title="Drag to resize" role="separator" aria-orientation="horizontal"></div>
+
+    <section id="body-pane">
+      <div id="toolbar" role="toolbar" aria-label="Formatting">
+        <div class="group">
+          <button data-cmd="undo" title="Undo (Ctrl+Z)">↶</button>
+          <button data-cmd="redo" title="Redo (Ctrl+Y)">↷</button>
+        </div>
+        <div class="group">
+          <select id="block" title="Text style">
+            <option value="p">Normal</option>
+            <option value="h1">Heading 1</option>
+            <option value="h2">Heading 2</option>
+            <option value="h3">Heading 3</option>
+            <option value="blockquote">Quote</option>
+            <option value="pre">Code block</option>
+          </select>
+        </div>
+        <div class="group">
+          <button data-cmd="bold" data-state title="Bold (Ctrl+B)"><b>B</b></button>
+          <button data-cmd="italic" data-state title="Italic (Ctrl+I)"><i>I</i></button>
+          <button data-cmd="underline" data-state title="Underline (Ctrl+U)"><u>U</u></button>
+          <button data-cmd="strikeThrough" data-state title="Strikethrough"><s>S</s></button>
+          <button data-cmd="highlight" title="Highlight"><span class="hl">H</span></button>
+          <button data-cmd="superscript" data-state title="Superscript">x²</button>
+          <button data-cmd="subscript" data-state title="Subscript">x₂</button>
+        </div>
+        <div class="group">
+          <button data-cmd="insertUnorderedList" data-state title="Bulleted list (type “- ”)">•≡</button>
+          <button data-cmd="insertOrderedList" data-state title="Numbered list (type “1. ”)">1≡</button>
+        </div>
+        <div class="group">
+          <button data-cmd="link" title="Link (Ctrl+K)">🔗</button>
+          <button data-cmd="math" title="Maths (or type $x^2$)">∑</button>
+          <button data-cmd="table" title="Insert table">▦</button>
+          <button data-cmd="image" title="Insert image (or paste a screenshot)">🖼</button>
+          <button data-cmd="removeFormat" title="Clear formatting">T̸</button>
+        </div>
+      </div>
+      <div id="body" contenteditable="true" spellcheck="true"
+           data-placeholder="Full notes… Paste screenshots, type $…$ for maths, “# ” for a heading, “- ” for a list."></div>
+    </section>
+  </main>
+
+  <footer class="bottom">
+    <span id="words"></span>
+    <span id="img-info"></span>
+  </footer>
+
+  <!-- Floating tools -->
+  <div id="math-pop" class="pop" hidden>
+    <textarea id="math-src" rows="2" placeholder="LaTeX, e.g. \frac{a}{b} + \sqrt{x}"></textarea>
+    <div id="math-preview"></div>
+    <div class="pop-row">
+      <label><input type="checkbox" id="math-display"> Display (own line)</label>
+      <span class="spacer"></span>
+      <button id="math-remove" type="button">Remove</button>
+      <button id="math-done" type="button" class="primary">Done</button>
+    </div>
+  </div>
+
+  <div id="table-bar" class="bar" hidden>
+    <button data-t="row-above" title="Insert row above">＋ Row ↑</button>
+    <button data-t="row-below" title="Insert row below">＋ Row ↓</button>
+    <button data-t="col-left" title="Insert column left">＋ Col ←</button>
+    <button data-t="col-right" title="Insert column right">＋ Col →</button>
+    <button data-t="del-row" title="Delete row">− Row</button>
+    <button data-t="del-col" title="Delete column">− Col</button>
+    <button data-t="header" title="Toggle header row">Header</button>
+    <button data-t="del-table" title="Delete table">🗑</button>
+  </div>
+
+  <div id="img-bar" class="bar" hidden>
+    <button data-size="s">Small</button>
+    <button data-size="m">Medium</button>
+    <button data-size="l">Large</button>
+    <button data-size="">Full</button>
+    <button data-size="delete" title="Remove image">🗑</button>
+  </div>
+
+  <input id="img-file" type="file" accept="image/*" multiple hidden>
+
+  <script src="lib/katex/katex.min.js"></script>
+  <script src="editor.js"></script>
+</body>
+</html>

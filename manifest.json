@@ -1,0 +1,80 @@
+{
+  "manifest_version": 3,
+  "name": "Marginalia",
+  "version": "1.5.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArYN/QdyLPbMspoX+IUYJIme6FnHpHoI754q2/014TVsg5vj2szd1XwvxWK7tpEyToAm/3mICZnkrlgclrjYifQWZO5pBmNBxhd2NRleSDXtNGbzY90yEzyuoC4sZm0smL/KTtzm9aQPH8AgTuTd9wY2PeqMAh6W9yR+sYU+JuIae2LFz5cnSvOSuVH9R51XPdv6rb2c/8ySR+vMm0R8S0N2pMMvVQIINt1oXe2YcMt0Lx6WFDIt97mXxy4JIdTLxPeJfwAd8zCqk+LszBhYG9+yo6Lghzhp9f9dDaj/yA+MMxvgKdIf32UHJMvKGm7Wl4oiUH67D8sRTnWQjn0M2TwIDAQAB",
+  "description": "Notes for Google Scholar papers: a quick summary beside each result, plus full rich-text notes with tables, maths and screenshots.",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "storage",
+    "sidePanel",
+    "webNavigation",
+    "downloads",
+    "unlimitedStorage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "action": {
+    "default_title": "Open Marginalia"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://scholar.google.com/*",
+        "https://scholar.google.co.uk/*",
+        "https://scholar.google.ca/*",
+        "https://scholar.google.com.au/*",
+        "https://scholar.google.com.sg/*",
+        "https://scholar.google.com.hk/*",
+        "https://scholar.google.co.in/*",
+        "https://scholar.google.co.jp/*",
+        "https://scholar.google.co.kr/*",
+        "https://scholar.google.com.br/*",
+        "https://scholar.google.de/*",
+        "https://scholar.google.fr/*",
+        "https://scholar.google.es/*",
+        "https://scholar.google.it/*",
+        "https://scholar.google.nl/*",
+        "https://scholar.google.ch/*",
+        "https://scholar.google.se/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "editor.html"
+      ],
+      "matches": [
+        "https://scholar.google.com/*",
+        "https://scholar.google.co.uk/*",
+        "https://scholar.google.ca/*",
+        "https://scholar.google.com.au/*",
+        "https://scholar.google.com.sg/*",
+        "https://scholar.google.com.hk/*",
+        "https://scholar.google.co.in/*",
+        "https://scholar.google.co.jp/*",
+        "https://scholar.google.co.kr/*",
+        "https://scholar.google.com.br/*",
+        "https://scholar.google.de/*",
+        "https://scholar.google.fr/*",
+        "https://scholar.google.es/*",
+        "https://scholar.google.it/*",
+        "https://scholar.google.nl/*",
+        "https://scholar.google.ch/*",
+        "https://scholar.google.se/*"
+      ]
+    }
+  ]
+}

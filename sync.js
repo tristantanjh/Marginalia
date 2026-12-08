@@ -1,0 +1,289 @@
+// Marginalia — Chrome sync
+// chrome.storage.local stays the working copy (the Scholar page, editor and side
+// panel read and write it). This mirrors notes to chrome.storage.sync so they
+// follow the user's Chrome profile to other computers, and applies changes coming back.
+//
+//   local  note:<id>     working copy of a note (summary `text` + rich `body`)
+//   sync   n:<id>        the note without its body, plus bc (chunk count) and bh (body hash)
+//   sync   b:<id>:<i>    the body, split into chunks that fit sync's 8 KB-per-item limit
+//   local  syncMeta      { <id>: { u: updated, c: chunks } } — last version exchanged with sync.
+//                        Tells "deleted elsewhere" apart from "never synced yet".
+//   local  syncStatus    { unsynced: { <id>: 'too-long' | 'full' | 'error' }, lastSync, state }
+//
+// Images (img:*) are not synced: they're far bigger than sync's 100 KB total.
+// Conflicts: the copy with the newer `updated` time wins.
+
+/* global self */
+(() => {
+  const SYNC = chrome.storage.sync;
+  const LOCAL = chrome.storage.local;
+  const NOTE = 'note:';
+  const SNOTE = 'n:';
+  const SBODY = 'b:';
+  const PUSH_DELAY = 3000;    // wait for typing to pause; sync allows ~120 writes/min
+  const RATE_RETRY = 65000;
+  const ITEM_MAX = 8000;      // bytes, under sync's 8192 per-item limit
+
+  let meta = {};
+  const dirty = new Set();
+  let pushTimer = null;
+  let pushing = Promise.resolve();
+
+  const log = (...a) => (self.marginaliaLog ? self.marginaliaLog(...a) : console.log(...a));
+  const saveMeta = () => LOCAL.set({ syncMeta: meta });
+  const newer = (a, b) => (a?.updated || 0) > (b?.updated || 0);
+  const enc = new TextEncoder();
+  const itemBytes = (k, v) => k.length + enc.encode(JSON.stringify(v)).length;
+
+  function hash(s) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    return (h >>> 0).toString(36) + ':' + s.length;
+  }
+
+  // ---------- note <-> sync items ----------
+
+  function toSyncItems(note) {
+    const { body = '', ...rest } = note;
+    const chunks = [];
+    let pos = 0;
+    while (pos < body.length) {
+      let len = Math.min(7000, body.length - pos);
+      const key = SBODY + note.id + ':' + chunks.length;
+      while (len > 1 && itemBytes(key, body.slice(pos, pos + len)) > ITEM_MAX) len = Math.floor(len * 0.8);
+      const code = body.charCodeAt(pos + len - 1);
+      if (len > 1 && code >= 0xd800 && code <= 0xdbff) len--; // don't split an emoji
+      chunks.push(body.slice(pos, pos + len));
+      pos += len;
+    }
+    const items = { [SNOTE + note.id]: { ...rest, bc: chunks.length, bh: hash(body) } };
+    chunks.forEach((c, i) => { items[SBODY + note.id + ':' + i] = c; });
+    return items;
+  }
+
+  // Rebuild a note from sync. Returns null if absent, 'partial' if chunks are still arriving.
+  function fromSync(S, id) {
+    const s = S[SNOTE + id];
+    if (!s) return null;
+    const { bc, bh, ...rest } = s;
+    if (bc == null) return { ...rest, body: rest.body || '' }; // older format
+    let body = '';
+    for (let i = 0; i < bc; i++) {
+      const c = S[SBODY + id + ':' + i];
+      if (typeof c !== 'string') return 'partial';
+      body += c;
+    }
+    if (hash(body) !== bh) return 'partial';
+    return { ...rest, body };
+  }
+
+  const metaOf = (id) => (typeof meta[id] === 'number' ? { u: meta[id], c: 0 } : meta[id]);
+  const chunkKeys = (id, from, to) => Array.from({ length: Math.max(0, to - from) }, (_, i) => SBODY + id + ':' + (from + i));
+
+  function schedule(ms = PUSH_DELAY) {
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(() => { pushing = pushing.then(push, push); }, ms);
+  }
+
+  async function updateStatus(ok, failed, extra = {}) {
+    const st = (await LOCAL.get('syncStatus')).syncStatus || {};
+    st.unsynced = st.unsynced || {};
+    for (const id of ok) delete st.unsynced[id];
+    for (const [id, reason] of Object.entries(failed)) st.unsynced[id] = reason;
+    Object.assign(st, { lastSync: Date.now(), state: 'ok' }, extra);
+    await LOCAL.set({ syncStatus: st });
+  }
+
+  const reasonOf = (err) => {
+    const m = String(err?.message || err);
+    if (/QUOTA_BYTES_PER_ITEM/.test(m)) return 'too-long';
+    if (/QUOTA_BYTES|MAX_ITEMS/.test(m)) return 'full';
+    if (/MAX_WRITE_OPERATIONS/.test(m)) return 'rate';
+    return 'error';
+  };
+
+  // ---------- upload ----------
+
+  async function push() {
+    clearTimeout(pushTimer);
+    pushTimer = null;
+    if (!dirty.size) return;
+    const ids = [...dirty];
+    dirty.clear();
+
+    const L = await LOCAL.get(ids.map((id) => NOTE + id));
+    const perNote = {};
+    for (const id of ids) if (L[NOTE + id]) perNote[id] = toSyncItems(L[NOTE + id]);
+    const all = Object.assign({}, ...Object.values(perNote));
+    if (!Object.keys(all).length) return;
+
+    const ok = [];
+    const failed = {};
+    try {
+      await SYNC.set(all);
+      ok.push(...Object.keys(perNote));
+    } catch (err) {
+      if (reasonOf(err) === 'rate') {
+        ids.forEach((id) => dirty.add(id));
+        log('Sync: too many saves, retrying in a minute');
+        return schedule(RATE_RETRY);
+      }
+      // Something didn't fit: save note by note, newest first, so as much as possible syncs.
+      const order = Object.keys(perNote).sort((a, b) => (L[NOTE + b].updated || 0) - (L[NOTE + a].updated || 0));
+      for (const id of order) {
+        try {
+          await SYNC.set(perNote[id]);
+          ok.push(id);
+        } catch (e) {
+          const r = reasonOf(e);
+          if (r === 'rate') { dirty.add(id); schedule(RATE_RETRY); continue; }
+          failed[id] = r;
+        }
+      }
+      if (Object.keys(failed).length) {
+        log('Sync: could not sync', Object.keys(failed).length, 'note(s):', Object.values(failed).join(', '));
+      }
+    }
+
+    // Drop chunks left over from a longer previous version.
+    const stale = [];
+    for (const id of ok) {
+      const c = perNote[id][SNOTE + id].bc;
+      const old = metaOf(id)?.c || 0;
+      if (old > c) stale.push(...chunkKeys(id, c, old));
+      meta[id] = { u: L[NOTE + id].updated, c };
+    }
+    await saveMeta();
+    if (stale.length) await SYNC.remove(stale).catch(() => {});
+    await updateStatus(ok, failed);
+  }
+
+  async function removeFromSync(id) {
+    const S = await SYNC.get(null);
+    const keys = Object.keys(S).filter((k) => k === SNOTE + id || k.startsWith(SBODY + id + ':'));
+    if (keys.length) await SYNC.remove(keys);
+  }
+
+  // ---------- merge on start ----------
+
+  async function reconcile() {
+    meta = (await LOCAL.get('syncMeta')).syncMeta || {};
+    const [L, S] = await Promise.all([LOCAL.get(null), SYNC.get(null)]);
+    const ids = new Set([
+      ...Object.keys(L).filter((k) => k.startsWith(NOTE)).map((k) => k.slice(NOTE.length)),
+      ...Object.keys(S).filter((k) => k.startsWith(SNOTE)).map((k) => k.slice(SNOTE.length)),
+    ]);
+    const toLocal = {};
+    const localRemove = [];
+    const syncRemove = [];
+
+    for (const id of ids) {
+      const l = L[NOTE + id];
+      const s = fromSync(S, id);
+      if (s === 'partial') continue; // still arriving; the change listener will pick it up
+      const m = metaOf(id);
+      const sc = S[SNOTE + id]?.bc || 0;
+      if (l && s) {
+        if (newer(l, s)) dirty.add(id);
+        else if (newer(s, l)) { toLocal[NOTE + id] = s; meta[id] = { u: s.updated, c: sc }; }
+        else meta[id] = { u: s.updated, c: sc };
+      } else if (l) {
+        // Synced before and unchanged since -> it was deleted on another computer.
+        if (m && (l.updated || 0) <= m.u) { localRemove.push(NOTE + id); delete meta[id]; }
+        else dirty.add(id);
+      } else if (s) {
+        // Synced before but gone here -> deleted on this computer.
+        if (m && !newer(s, { updated: m.u })) {
+          syncRemove.push(SNOTE + id, ...chunkKeys(id, 0, sc));
+          delete meta[id];
+        } else { toLocal[NOTE + id] = s; meta[id] = { u: s.updated, c: sc }; }
+      }
+    }
+
+    await saveMeta(); // before writing local, so those writes aren't echoed back
+    if (Object.keys(toLocal).length) await LOCAL.set(toLocal);
+    if (localRemove.length) await LOCAL.remove(localRemove);
+    if (syncRemove.length) await SYNC.remove(syncRemove);
+    const changed = Object.keys(toLocal).length + localRemove.length + syncRemove.length + dirty.size;
+    if (changed) {
+      log(`Sync: merged — ${Object.keys(toLocal).length} in, ${dirty.size} out, ` +
+        `${localRemove.length + syncRemove.length ? 'some' : 'no'} deletions`);
+    }
+    if (dirty.size) await push();
+    else await updateStatus([], {});
+  }
+
+  const ready = reconcile().catch(async (err) => {
+    log('Sync error:', String(err?.message || err));
+    await LOCAL.set({ syncStatus: { state: 'error', message: String(err?.message || err), unsynced: {} } });
+  });
+
+  // ---------- live changes ----------
+
+  chrome.storage.onChanged.addListener(async (changes, area) => {
+    await ready;
+
+    if (area === 'local') {
+      let retryUnsynced = false;
+      for (const [k, { newValue }] of Object.entries(changes)) {
+        if (!k.startsWith(NOTE)) continue;
+        const id = k.slice(NOTE.length);
+        if (newValue) {
+          if (metaOf(id)?.u !== newValue.updated) { dirty.add(id); schedule(); }
+        } else {
+          dirty.delete(id);
+          await updateStatus([id], {});
+          if (meta[id] !== undefined) {
+            delete meta[id];
+            await saveMeta();
+            await removeFromSync(id).catch((e) => log('Sync: delete failed', String(e?.message || e)));
+            retryUnsynced = true; // space freed up
+          }
+        }
+      }
+      if (retryUnsynced) {
+        const st = (await LOCAL.get('syncStatus')).syncStatus;
+        const waiting = Object.keys(st?.unsynced || {}).filter((id) => st.unsynced[id] === 'full');
+        if (waiting.length) { waiting.forEach((id) => dirty.add(id)); schedule(); }
+      }
+      return;
+    }
+
+    if (area === 'sync') {
+      const ids = new Set();
+      const removed = new Set();
+      for (const [k, { newValue }] of Object.entries(changes)) {
+        if (k.startsWith(SNOTE)) {
+          const id = k.slice(SNOTE.length);
+          if (newValue) ids.add(id); else removed.add(id);
+        } else if (k.startsWith(SBODY) && newValue !== undefined) {
+          ids.add(k.slice(SBODY.length, k.lastIndexOf(':')));
+        }
+      }
+      if (!ids.size && !removed.size) return;
+
+      const S = ids.size ? await SYNC.get(null) : {};
+      const toLocal = {};
+      const rm = [];
+      for (const id of ids) {
+        const s = fromSync(S, id);
+        if (!s || s === 'partial') continue;           // wait for the rest of the chunks
+        if (metaOf(id)?.u === s.updated) continue;     // our own upload
+        const cur = (await LOCAL.get(NOTE + id))[NOTE + id];
+        if (cur && !newer(s, cur)) continue;           // ours is as new or newer
+        meta[id] = { u: s.updated, c: S[SNOTE + id]?.bc || 0 };
+        toLocal[NOTE + id] = s;
+      }
+      for (const id of removed) {
+        if (ids.has(id) || meta[id] === undefined) continue;
+        delete meta[id];                               // deleted on another computer
+        rm.push(NOTE + id);
+      }
+      if (!Object.keys(toLocal).length && !rm.length) return;
+      await saveMeta();
+      if (Object.keys(toLocal).length) await LOCAL.set(toLocal);
+      if (rm.length) await LOCAL.remove(rm);
+      log(`Sync: received ${Object.keys(toLocal).length} update(s), ${rm.length} deletion(s)`);
+    }
+  });
+})();

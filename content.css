@@ -1,0 +1,166 @@
+/* Marginalia — injected styles (all prefixed gsn-) */
+
+#gsn-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  z-index: 50;
+}
+
+.gsn-hidden .gsn-card { display: none !important; }
+
+.gsn-card {
+  position: absolute;
+  box-sizing: border-box;
+  background: #fffbe8;
+  border: 1px solid #ecdfa6;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(60, 50, 0, 0.08), 0 4px 12px rgba(60, 50, 0, 0.06);
+  font: 13px/1.45 Arial, sans-serif;
+  color: #222;
+  transition: box-shadow 0.15s;
+}
+
+.gsn-card:focus-within {
+  border-color: #d9c46a;
+  box-shadow: 0 2px 4px rgba(60, 50, 0, 0.1), 0 8px 20px rgba(60, 50, 0, 0.1);
+}
+
+.gsn-card.gsn-inline {
+  position: static;
+  max-width: 600px;
+  margin: 8px 0 4px;
+}
+
+.gsn-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 6px 4px 10px;
+  border-bottom: 1px solid #f1e7bb;
+}
+
+.gsn-collapsed .gsn-head { border-bottom: none; }
+
+.gsn-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: bold;
+  color: #6b5a12;
+  cursor: default;
+}
+
+.gsn-collapsed .gsn-title { cursor: pointer; }
+
+.gsn-btn {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #8a7a3a;
+  font: 16px/22px Arial, sans-serif;
+  cursor: pointer;
+}
+
+.gsn-btn:hover { background: #f3e9bd; color: #3d3410; }
+.gsn-del:hover { background: #f8d7d3; color: #a1261a; }
+
+.gsn-collapsed .gsn-body { display: none; }
+
+.gsn-body { cursor: pointer; border-radius: 0 0 8px 8px; }
+.gsn-body:hover { background: #fff6d6; }
+
+.gsn-summary {
+  padding: 8px 10px 6px;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  max-height: 11.6em;           /* ~8 lines, then fade */
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 80%, transparent);
+          mask-image: linear-gradient(to bottom, #000 80%, transparent);
+}
+.gsn-summary.gsn-empty { color: #b3a56b; font-style: italic; }
+
+.gsn-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 7px;
+  font-size: 11px;
+  color: #a79a62;
+}
+.gsn-full { color: #8a6d00; }
+
+/* ---------- Full-note editor overlay ---------- */
+
+.gsn-modal-open, .gsn-modal-open body { overflow: hidden !important; }
+
+#gsn-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#gsn-modal .gsn-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(30, 25, 5, 0.38);
+  animation: gsn-fade 0.15s ease-out;
+}
+
+#gsn-modal .gsn-dialog {
+  position: relative;
+  width: min(1000px, 94vw);
+  height: min(900px, 90vh);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+  animation: gsn-pop 0.16s ease-out;
+}
+
+#gsn-modal .gsn-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+@keyframes gsn-fade { from { opacity: 0; } }
+@keyframes gsn-pop { from { opacity: 0; transform: translateY(8px) scale(0.99); } }
+
+/* Button in each result's link row */
+/* Defensive: Scholar's own row styles can hide text, so override them. */
+.gsn-add {
+  display: inline-block !important;
+  width: auto !important;
+  height: auto !important;
+  overflow: visible !important;
+  visibility: visible !important;
+  text-indent: 0 !important;
+  margin: 0 12px 0 0;
+  padding: 0;
+  border: none !important;
+  background: none !important;
+  font-family: Arial, sans-serif !important;
+  font-size: 13px;
+  line-height: inherit;
+  white-space: nowrap !important;
+  color: #1a0dab !important;
+  cursor: pointer;
+}
+
+.gsn-add:hover { text-decoration: underline; }
+.gsn-add.gsn-has { color: #8a6d00 !important; font-weight: bold; }

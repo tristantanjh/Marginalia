@@ -1,0 +1,4 @@
+﻿# Private signing key: keep it safe, never publish it
+key.pem
+*.pem
+
