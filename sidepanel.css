@@ -88,12 +88,14 @@ h2 { margin: 18px 0 8px; font-size: 13px; color: #555; text-transform: uppercase
 
 #list li.note {
   position: relative;
+  cursor: pointer;
   padding: 8px 28px 8px 10px;
   margin-bottom: 6px;
   background: #fffbe8;
   border: 1px solid #ecdfa6;
   border-radius: 6px;
 }
+#list li.note:hover { border-color: #d9c46a; }
 #list li.note.current { border-color: #d9a400; box-shadow: 0 0 0 1px #d9a400; }
 
 .n-title { display: block; font-weight: 600; color: #1a0dab; text-decoration: none; }

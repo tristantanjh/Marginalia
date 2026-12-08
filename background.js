@@ -298,8 +298,9 @@ chrome.downloads.onChanged.addListener(async (delta) => {
 });
 
 // ---------- Image clean-up ----------
-// Images are stored separately (img:<id>). Remove ones no note refers to any
-// more, once they're a day old (so Undo in the editor can still bring them back).
+// Images are no longer supported (sketches replaced them), but older versions
+// stored them separately as img:<id>. A note's images drop out of its body the
+// next time it's saved; then remove the stored data once a day has passed.
 
 async function cleanImages() {
   const all = await local.get(null);

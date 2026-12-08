@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Marginalia",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArYN/QdyLPbMspoX+IUYJIme6FnHpHoI754q2/014TVsg5vj2szd1XwvxWK7tpEyToAm/3mICZnkrlgclrjYifQWZO5pBmNBxhd2NRleSDXtNGbzY90yEzyuoC4sZm0smL/KTtzm9aQPH8AgTuTd9wY2PeqMAh6W9yR+sYU+JuIae2LFz5cnSvOSuVH9R51XPdv6rb2c/8ySR+vMm0R8S0N2pMMvVQIINt1oXe2YcMt0Lx6WFDIt97mXxy4JIdTLxPeJfwAd8zCqk+LszBhYG9+yo6Lghzhp9f9dDaj/yA+MMxvgKdIf32UHJMvKGm7Wl4oiUH67D8sRTnWQjn0M2TwIDAQAB",
-  "description": "Notes for Google Scholar papers: a quick summary beside each result, plus full rich-text notes with tables, maths and screenshots.",
+  "description": "Notes for Google Scholar papers: a quick summary beside each result, plus full rich-text notes with tables, maths and sketches.",
   "minimum_chrome_version": "116",
   "permissions": [
     "storage",

@@ -135,11 +135,10 @@
 
   async function deleteNote(id) {
     if (orphaned()) return;
-    const n = notes.get(id);
     notes.delete(id);
     removeCard(id);
     updateButtons();
-    await store.remove([PREFIX + id, ...(n?.images || []).map((i) => 'img:' + i)]);
+    await store.remove(PREFIX + id);
   }
 
   // ---------- Cards (read-only preview; click to open the full editor) ----------
@@ -192,9 +191,9 @@
     summary.classList.toggle('gsn-empty', !n.text?.trim());
     if (!n.text?.trim()) summary.textContent = 'No summary yet: click to add one.';
     const words = n.bodyWords || 0;
-    const imgs = n.images?.length || 0;
+    const sketches = (n.body?.match(/data-sketch=/g) || []).length;
     card.querySelector('.gsn-full').textContent = n.body
-      ? '📄 Full notes' + (words ? ` · ${words} word${words === 1 ? '' : 's'}` : '') + (imgs ? ` · ${imgs} 🖼` : '')
+      ? '📄 Full notes' + (words ? ` · ${words} word${words === 1 ? '' : 's'}` : '') + (sketches ? ` · ${sketches} ✏` : '')
       : '＋ Full notes';
     applyCollapsed(id);
     updateDate(id);
@@ -544,10 +543,96 @@
     return null;
   }
 
+  // ---------- Looking up single papers in My library ----------
+  // Labels picked in Scholar's Save dialog don't show on search pages, and a paper
+  // saved elsewhere (another version, its cluster page, another computer) never
+  // shows here at all. So ask My library directly: search it for the paper's title.
+
+  const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+
+  // p: { ids: [ids it may be listed under], cluster, title }
+  async function lookupPaper(p) {
+    if (!p.title || p.title === 'Untitled' || !alive()) return;
+    const url = `${location.origin}/scholar?scilib=1&q=${encodeURIComponent(p.title)}`;
+    const res = await fetch(url, { credentials: 'include' });
+    if (!res.ok || new URL(res.url).pathname !== '/scholar') return;
+    const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+    if (!doc.querySelector('#gs_bdy_sb')) return; // captcha or sign-in page
+    const page = readLibraryPage(doc, url);
+    const t = normTitle(p.title);
+    const hits = page.items.filter((it) => p.ids.includes(it.did) || p.ids.includes(it.lid) ||
+      (p.cluster && it.cluster === p.cluster) || (t.length >= 20 && normTitle(it.title) === t));
+    await updateLibrary((lib) => {
+      if (page.hasSidebar) lib.labels = page.labels;
+      applyLibraryItems(lib, '1', hits, false);
+      lib.looked = lib.looked || {};
+      for (const id of p.ids) if (id) lib.looked[id] = Date.now();
+    });
+  }
+
+  // Papers just saved on this page: look them up a moment after the save, and
+  // again after clicks in the label dialog, for a few minutes.
+  const justSaved = new Map(); // did -> { p, until }
+  let savedTimer = 0;
+  function paperOfResult(r) {
+    const info = paperInfo(r);
+    const ids = [r.getAttribute('data-did'), r.getAttribute('data-cid'), r.getAttribute('data-lid'), noteIdOf(r)];
+    return { ids: [...new Set(ids.filter(Boolean))], cluster: info.cluster, title: info.title };
+  }
+  function markSaved(r) {
+    justSaved.set(r.getAttribute('data-did') || r.getAttribute('data-cid'), { p: paperOfResult(r), until: Date.now() + 3 * 60 * 1000 });
+    kickSaved();
+  }
+  function kickSaved() {
+    clearTimeout(savedTimer);
+    savedTimer = setTimeout(async () => {
+      for (const [k, v] of justSaved) {
+        if (Date.now() > v.until) { justSaved.delete(k); continue; }
+        await lookupPaper(v.p).catch(() => {});
+        await sleep(800);
+      }
+    }, 2000);
+  }
+  document.addEventListener('click', (e) => {
+    const sav = e.target.closest?.('.gs_or_sav');
+    const r = sav?.closest(RESULT_SEL);
+    if (r) markSaved(r);
+    else if (justSaved.size) kickSaved(); // e.g. ticking a label in the Save dialog
+  }, true);
+
+  // Notes whose paper isn't known as saved with a label: re-check now and then,
+  // in case it was saved or labelled somewhere this page can't see.
+  const RECHECK_EVERY = 6 * 60 * 60 * 1000;
+  let rechecked = false;
+  async function recheckNotes() {
+    if (rechecked || !alive() || scilibOf(location.href) === '5') return;
+    rechecked = true;
+    const lib = (await store.get(LIB_KEY))[LIB_KEY] || {};
+    const items = Object.values(lib.items || {});
+    const known = (n) => items.find((it) => it.did === n.id || it.lid === n.id ||
+      (noteCluster(n) && it.cluster === noteCluster(n)));
+    const due = [...notes.values()].filter((n) => {
+      if (!hasContent(n)) return false;
+      const it = known(n);
+      if (it?.saved && it.labels?.length) return false;
+      return Date.now() - (lib.looked?.[n.id] || 0) > RECHECK_EVERY;
+    }).sort((a, b) => (b.updated || 0) - (a.updated || 0)).slice(0, 3);
+    for (const n of due) {
+      await sleep(1500);
+      await lookupPaper({ ids: [n.id], cluster: noteCluster(n), title: n.title }).catch(() => {});
+    }
+  }
+
   let captureTimer = 0;
   const scheduleCapture = () => { clearTimeout(captureTimer); captureTimer = setTimeout(captureLibrary, 400); };
   // Scholar sets data-lid when you click Save (☆) on a result.
-  const saveObs = new MutationObserver(scheduleCapture);
+  const saveObs = new MutationObserver((muts) => {
+    scheduleCapture();
+    for (const m of muts) {
+      const r = m.target.closest?.(RESULT_SEL);
+      if (r && r.getAttribute('data-lid') && !m.oldValue) markSaved(r);
+    }
+  });
 
   // ---------- Layout ----------
 
@@ -661,7 +746,8 @@
     window.addEventListener('resize', requestLayout);
     window.addEventListener('load', requestLayout);
     mutationObs.observe(document.body, { childList: true, subtree: true });
-    saveObs.observe(document.body, { attributes: true, attributeFilter: ['data-lid'], subtree: true });
+    saveObs.observe(document.body, { attributes: true, attributeFilter: ['data-lid'], attributeOldValue: true, subtree: true });
+    setTimeout(recheckNotes, 3000);
   }
 
   init();

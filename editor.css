@@ -180,12 +180,20 @@ body.dragging { cursor: row-resize; user-select: none; }
 #body th { background: #f6f3e4; font-weight: 600; text-align: left; }
 #body td.cur, #body th.cur { outline: 2px solid #e6d06e; outline-offset: -2px; }
 
-#body img { max-width: 100%; height: auto; border-radius: 4px; cursor: pointer; vertical-align: bottom; }
-#body img[data-size="s"] { width: 30%; }
-#body img[data-size="m"] { width: 50%; }
-#body img[data-size="l"] { width: 75%; }
-#body img.sel { outline: 3px solid #e6d06e; }
-#body img.missing { width: 260px; cursor: default; }
+/* Sketches */
+#body [data-sketch] {
+  display: block;
+  max-width: 600px;
+  margin: 4px 0 10px;
+  border: 1px solid #e6e1c8;
+  border-radius: 6px;
+  background: #fff;
+  cursor: pointer;
+}
+#body [data-sketch]:hover { border-color: #d9c46a; box-shadow: 0 0 0 2px #fff1b8; }
+#body [data-sketch] svg { display: block; width: 100%; height: auto; }
+#body [data-sketch].broken { padding: 8px 10px; color: #999; font-size: 12px; cursor: default; }
+#body [data-sketch].broken::before { content: 'This sketch could not be read'; }
 
 /* Maths */
 #body [data-tex] {
@@ -250,6 +258,71 @@ body.dragging { cursor: row-resize; user-select: none; }
 .bar { display: flex; flex-wrap: wrap; gap: 3px; padding: 4px; }
 .bar button { padding: 3px 7px; border-color: transparent; background: transparent; }
 .bar button.on { background: #fff1b8; border-color: #e6d06e; }
+
+/* ---------- Sketch pad ---------- */
+
+#sketch-pad {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.35);
+}
+.sk-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(680px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  padding: 8px;
+  background: #fff;
+  border-radius: 10px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25);
+}
+.sk-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.sk-group { display: flex; align-items: center; gap: 2px; }
+.sk-tools button {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #333;
+  font-size: 12px;
+  cursor: pointer;
+}
+.sk-tools button:hover { background: #ececec; }
+.sk-tools button.on { background: #fff1b8; border-color: #e6d06e; }
+.sk-tools button:disabled { opacity: 0.35; cursor: default; background: transparent; }
+.sk-tools .sk-color {
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  margin: 0 2px;
+  padding: 0;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #c8c8c8;
+}
+.sk-tools .sk-color.on { border-color: #fff; box-shadow: 0 0 0 2px #333; }
+.sk-dot { display: inline-block; border-radius: 50%; background: #333; vertical-align: middle; }
+#sk-height { height: 28px; border: 1px solid #ddd; border-radius: 5px; background: #fff; font: inherit; font-size: 12px; }
+.sk-stage { display: flex; justify-content: center; min-height: 0; }
+#sk-canvas {
+  display: block;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  background: #fff;
+  touch-action: none;
+  cursor: crosshair;
+}
+#sk-canvas.erase { cursor: cell; }
+#sk-size { color: #888; }
+#sk-size.warn { color: #b3261e; }
+.pop-row button:disabled { opacity: 0.5; cursor: default; }
 
 /* ---------- Layouts ---------- */
 

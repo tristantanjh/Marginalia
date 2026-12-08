@@ -4,11 +4,12 @@ const local = chrome.storage.local;
 const session = chrome.storage.session;
 
 const $ = (id) => document.getElementById(id);
-const IMG = 'img:';
 
 let windowId = null;
 let tabId = null;
-let editing = null;   // { id, info } of the paper shown in the editor
+let editing = null;   // { id, info, chosen } of the paper shown in the editor
+let chosen = null;    // a note picked from the list, shown whatever page the tab is on
+let lastLink = '';    // tab + paper the current tab was last linked to
 let notes = [];
 let settings = { visible: true, autoPanel: true };
 
@@ -23,7 +24,12 @@ async function refreshTab() {
   tabId = tab?.id ?? null;
   const key = 'tab:' + tabId;
   const link = tabId != null ? (await session.get(key))[key] : null;
-  showPaper(link && !link.onScholar ? { id: link.paperId, info: link.info } : null);
+  const linked = link && !link.onScholar ? { id: link.paperId, info: link.info } : null;
+  // Moving to a tab linked to another paper shows that paper instead of the picked note.
+  const linkKey = linked ? tabId + ':' + linked.id : '';
+  if (linked && linkKey !== lastLink) chosen = null;
+  lastLink = linkKey;
+  showPaper(chosen || linked);
 }
 
 function showPaper(p) {
@@ -31,14 +37,26 @@ function showPaper(p) {
   editing = p;
   $('paper').hidden = !p;
   $('hint').hidden = !!p;
+  $('p-label').textContent = p?.chosen ? 'Note' : 'Note for the paper in this tab';
+  $('p-unlink').textContent = p?.chosen ? 'Close' : 'Not this paper';
+  $('p-unlink').title = p?.chosen ? 'Close this note' : "Stop showing this paper's note in this tab";
   // Only reload the editor when the paper changes (it saves itself as you type).
   if (changed) $('p-editor').src = p ? editorUrl(p.id, p.info, 'panel', 'none') : 'about:blank';
   renderList();
 }
 
 $('p-unlink').addEventListener('click', async () => {
+  if (editing?.chosen) { chosen = null; return refreshTab(); }
   if (tabId != null) await session.remove('tab:' + tabId);
 });
+
+// Open a note from the list in the panel's editor, whatever page the tab is on.
+function chooseNote(n) {
+  const { _bodyText, text, body, ...info } = n;
+  chosen = { id: n.id, info, chosen: true };
+  showPaper(chosen);
+  $('paper').scrollIntoView({ block: 'start' });
+}
 
 // Drag to resize the editor.
 $('p-resize').addEventListener('pointerdown', (e) => {
@@ -204,16 +222,20 @@ function noteItem(n) {
   foot.className = 'n-foot';
   const words = n.bodyWords || 0;
   const full = document.createElement('span');
-  full.textContent = n.body ? `📄 ${words} word${words === 1 ? '' : 's'}` + (n.images?.length ? ` · ${n.images.length} 🖼` : '') : '';
+  const sketches = (n.body?.match(/data-sketch=/g) || []).length;
+  full.textContent = n.body ? `📄 ${words} word${words === 1 ? '' : 's'}` + (sketches ? ` · ${sketches} ✏` : '') : '';
   const open = document.createElement('button');
   open.className = 'n-open';
-  open.textContent = 'Open ⤢';
-  open.title = 'Open the full note in a tab';
-  open.addEventListener('click', () => {
-    const { _bodyText, text: t, body, ...info } = n;
-    chrome.tabs.create({ url: editorUrl(n.id, info, 'tab', 'body') });
-  });
+  open.textContent = 'Edit ✎';
+  open.title = 'Edit this note here in the panel';
   foot.append(full, open);
+
+  // Clicking the note (anywhere but its title link or delete) opens it in the panel.
+  li.title = 'Click to edit this note here';
+  li.addEventListener('click', (e) => {
+    if (e.target.closest('a, .n-del')) return;
+    chooseNote(n);
+  });
 
   const del = document.createElement('button');
   del.className = 'n-del';
@@ -221,7 +243,7 @@ function noteItem(n) {
   del.textContent = '×';
   del.addEventListener('click', async () => {
     if (confirm(`Delete note for "${n.title}", including its full notes?`)) {
-      await local.remove([PREFIX + n.id, ...(n.images || []).map((i) => IMG + i)]);
+      await local.remove(PREFIX + n.id);
     }
   });
 
@@ -240,13 +262,9 @@ $('visible').addEventListener('change', saveSettings);
 $('autoPanel').addEventListener('change', saveSettings);
 
 $('export').addEventListener('click', async () => {
-  // Include the images the notes use, so the file is a complete backup.
-  const ids = [...new Set(notes.flatMap((n) => n.images || []))];
-  const stored = ids.length ? await local.get(ids.map((i) => IMG + i)) : {};
-  const images = {};
-  for (const i of ids) if (stored[IMG + i]?.data) images[i] = stored[IMG + i].data;
-  const out = notes.map(({ _bodyText, ...n }) => n);
-  const blob = new Blob([JSON.stringify({ version: 2, notes: out, images }, null, 2)], { type: 'application/json' });
+  // Sketches are part of each note's body, so the notes are the whole backup.
+  const out = notes.map(({ _bodyText, images, ...n }) => n);
+  const blob = new Blob([JSON.stringify({ version: 3, notes: out }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `marginalia-${new Date().toISOString().slice(0, 10)}.json`;
@@ -271,16 +289,9 @@ $('file').addEventListener('change', async (e) => {
       const cur = existing[PREFIX + n.id];
       if (!cur || (n.updated || 0) > (cur.updated || 0)) { updates[PREFIX + n.id] = n; count++; }
     }
-    // Images: only well-formed image data URLs with plain ids.
-    let imgCount = 0;
-    for (const [i, d] of Object.entries(data.images || {})) {
-      if (!/^[a-z0-9]{4,40}$/i.test(i) || typeof d !== 'string' || !/^data:image\/(png|jpeg|webp|gif);base64,/.test(d)) continue;
-      if (existing[IMG + i]) continue;
-      updates[IMG + i] = { data: d, ts: Date.now() };
-      imgCount++;
-    }
+    // (Images in older backups are skipped: they're no longer supported.)
     await local.set(updates);
-    alert(`Imported ${count} note(s)` + (imgCount ? ` and ${imgCount} image(s).` : '.'));
+    alert(`Imported ${count} note(s).`);
   } catch (err) {
     alert('Import failed: ' + err.message);
   }
@@ -348,6 +359,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (area === 'sync') return renderSync();
   if (area !== 'local') return;
+  // The picked note was deleted (here, on Scholar, or on another computer).
+  if (chosen && (PREFIX + chosen.id) in changes && !changes[PREFIX + chosen.id].newValue) {
+    chosen = null;
+    refreshTab();
+  }
   if (Object.keys(changes).some((k) => k.startsWith(PREFIX) || k === SETTINGS_KEY)) loadNotes();
   else if (LIB_KEY in changes) {
     library = { labels: {}, items: {}, ...(changes[LIB_KEY].newValue || {}) };

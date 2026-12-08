@@ -17,7 +17,7 @@ After you change any file, click the reload icon on the extension card, then ref
 - Click **✎ Add note** under any result, or click an existing note card, to open the full-note editor over the page.
 - The editor is split in two:
   - **Summary** (top): plain text, shown on the small card beside the result.
-  - **Full notes** (bottom): rich text with headings, bold, italic, underline, strikethrough, highlight, superscript/subscript, lists, quotes, code blocks, links, **tables**, **maths** and **images**.
+  - **Full notes** (bottom): rich text with headings, bold, italic, underline, strikethrough, highlight, superscript/subscript, lists, quotes, code blocks, links, **tables**, **maths** and **sketches**.
 - Drag the bar between the two parts to resize them. Everything saves as you type; Esc or clicking outside closes the editor.
 - **⤢** opens the note in its own tab.
 - Notes are linked to the paper's Scholar ID, so they show up again whenever the paper appears in any search. If Scholar lists the paper under another ID (a different version, its "All versions" page, or a search for its title), the note is still found: first by Scholar's cluster ID, then by exact title plus first author.
@@ -27,7 +27,8 @@ After you change any file, click the reload icon on the extension card, then ref
 - **Typing shortcuts:** `# `, `## `, `### ` for headings; `- ` for a bulleted list; `1. ` for a numbered list; `> ` for a quote; ```` ``` ```` for a code block.
 - **Maths:** type `$x^2$` for inline maths or `$$\sum_i x_i$$` for a formula on its own line, or click **∑**. Click a formula to edit it. Maths is rendered with KaTeX.
 - **Tables:** click **▦**. With the cursor in a cell, a toolbar lets you add or remove rows and columns and toggle the header row. Tab moves to the next cell.
-- **Images:** paste a screenshot (Win+Shift+S, then Ctrl+V), drag an image in, or click **🖼**. Click an image to resize or remove it.
+- **Sketches:** click **✏** to draw (mouse, pen or touch). Pick a pen colour (yellow is a see-through highlighter) and thickness; **⌫ Erase** removes whole strokes you drag over (a pen's eraser end works too); Ctrl+Z / Ctrl+Y undo and redo; the menu sets the canvas height. **Done** (or Enter) puts it in the note; click a sketch to edit or remove it. Only the pen strokes are stored, so a sketch is usually 1–5 KB and syncs with the note. The pad shows its size; one sketch can be at most 12 KB.
+- **Images** (screenshots, pictures) aren't supported, because they're too big to sync. Use a sketch instead.
 - **Links:** Ctrl+K. Ctrl+click a link to open it.
 - **Pasting from Word, Google Docs or web pages** keeps the formatting; everything is cleaned so nothing unsafe gets in.
 
@@ -38,13 +39,14 @@ After you change any file, click the reload icon on the extension card, then ref
 - The panel opens when you click a paper (if Chrome allows it), or with the toolbar icon. Once open, it stays open and follows the tab you're on.
 - **Not this paper** removes the link if the tab has moved on to something else. Typing a new address in the tab also removes it.
 
-**Side panel**: also lists all notes, with search, delete, export/import (JSON) and settings.
+**Side panel**: also lists all notes, with search, delete, export/import (JSON) and settings. Click a note in the list to edit it right there in the panel, on whatever page you're on (handy while reading other sources). **Close** puts the panel back to the current tab's paper; switching to a tab linked to another paper shows that paper instead. The editor's **⤢** still opens a note in its own tab.
 
 **Notes grouped by My library label**
 - In **All notes**, notes are grouped by the labels the paper has in your Google Scholar **My library** (for example "SMU", "Reading list"). A paper with two labels shows in both groups. Groups start collapsed: click a group to open it. While you search, the matching groups open.
 - Saved papers without a label go under **In My library · no label**. Papers you haven't saved (or have unsaved) go under **Not in My library**.
 - Marginalia learns this from Scholar's pages: search results show whether a paper is saved, and My library pages show its labels. Open **☆ My library** on Scholar once. Marginalia then reads the rest of your library in the background, one page every 1.5 seconds, at most every 30 minutes, while a My library page is open. Until then, notes sit under **Not checked yet**.
-- Saving or unsaving a paper on a search page updates its group straight away. A label change appears once you open My library (or that label's page) again.
+- Saving or unsaving a paper on a search page updates its group straight away. When you save a paper, Marginalia then looks it up in My library (a title search) to learn its labels, and looks again after each click in Scholar's Save dialog for the next few minutes, so labels you pick there show up too.
+- Notes whose paper isn't known to be saved with a label are re-checked the same way now and then (up to 3 per Scholar page you open, each at most every 6 hours). This catches papers saved or labelled elsewhere, for example on another computer.
 - This information stays on each computer. It isn't synced, because Scholar provides it again on each computer.
 
 ## Sync between computers
@@ -57,7 +59,8 @@ Notes sync through your Chrome profile (`chrome.storage.sync`). For this to work
 Notes on sync:
 
 - **Limits:** Chrome sync holds about 100 KB in total across all notes. Full notes are split into chunks, so a single long note is fine, but heavy formatting fills the space faster. The summary of one note can be up to about 7,500 characters. Notes that don't fit stay on that computer, and the side panel says so.
-- **Images don't sync:** a single screenshot is often bigger than the whole sync allowance. They stay on the computer where you added them, and other computers show a placeholder. Export/Import does include images.
+- **Sketches sync** as part of their note, and count towards the 100 KB like text does.
+- **Update every computer:** an older copy of Marginalia doesn't know about sketches and drops them if you edit that note there.
 - **Timing:** changes upload a few seconds after you stop typing. If a note was edited on two computers, the most recent edit wins.
 - **Not synced:** the record of which downloaded PDF file belongs to which paper stays on each computer.
 

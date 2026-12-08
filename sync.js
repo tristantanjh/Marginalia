@@ -10,7 +10,7 @@
 //                        Tells "deleted elsewhere" apart from "never synced yet".
 //   local  syncStatus    { unsynced: { <id>: 'too-long' | 'full' | 'error' }, lastSync, state }
 //
-// Images (img:*) are not synced: they're far bigger than sync's 100 KB total.
+// Sketches are part of the body (stroke data, typically 1–5 KB), so they sync with it.
 // Conflicts: the copy with the newer `updated` time wins.
 
 /* global self */

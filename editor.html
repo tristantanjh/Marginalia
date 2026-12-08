@@ -61,18 +61,18 @@
           <button data-cmd="link" title="Link (Ctrl+K)">🔗</button>
           <button data-cmd="math" title="Maths (or type $x^2$)">∑</button>
           <button data-cmd="table" title="Insert table">▦</button>
-          <button data-cmd="image" title="Insert image (or paste a screenshot)">🖼</button>
+          <button data-cmd="sketch" title="Insert a sketch">✏</button>
           <button data-cmd="removeFormat" title="Clear formatting">T̸</button>
         </div>
       </div>
       <div id="body" contenteditable="true" spellcheck="true"
-           data-placeholder="Full notes… Paste screenshots, type $…$ for maths, “# ” for a heading, “- ” for a list."></div>
+           data-placeholder="Full notes… Click ✏ to sketch, type $…$ for maths, “# ” for a heading, “- ” for a list."></div>
     </section>
   </main>
 
   <footer class="bottom">
     <span id="words"></span>
-    <span id="img-info"></span>
+    <span id="sketch-info"></span>
   </footer>
 
   <!-- Floating tools -->
@@ -98,15 +98,33 @@
     <button data-t="del-table" title="Delete table">🗑</button>
   </div>
 
-  <div id="img-bar" class="bar" hidden>
-    <button data-size="s">Small</button>
-    <button data-size="m">Medium</button>
-    <button data-size="l">Large</button>
-    <button data-size="">Full</button>
-    <button data-size="delete" title="Remove image">🗑</button>
+  <div id="sketch-pad" hidden>
+    <div class="sk-box" role="dialog" aria-label="Sketch">
+      <div class="sk-tools">
+        <div class="sk-group" id="sk-colors"></div>
+        <div class="sk-group" id="sk-widths"></div>
+        <div class="sk-group">
+          <button id="sk-eraser" type="button" title="Eraser: drag over a stroke to remove it">⌫ Erase</button>
+          <button id="sk-undo" type="button" title="Undo (Ctrl+Z)">↶</button>
+          <button id="sk-redo" type="button" title="Redo (Ctrl+Y)">↷</button>
+          <button id="sk-clear" type="button" title="Clear everything">Clear</button>
+        </div>
+        <select id="sk-height" title="Canvas height">
+          <option value="240">Short</option>
+          <option value="360">Medium</option>
+          <option value="480">Tall</option>
+        </select>
+      </div>
+      <div class="sk-stage"><canvas id="sk-canvas"></canvas></div>
+      <div class="pop-row">
+        <span id="sk-size"></span>
+        <span class="spacer"></span>
+        <button id="sk-remove" type="button">Remove</button>
+        <button id="sk-cancel" type="button">Cancel</button>
+        <button id="sk-done" type="button" class="primary">Done</button>
+      </div>
+    </div>
   </div>
-
-  <input id="img-file" type="file" accept="image/*" multiple hidden>
 
   <script src="lib/katex/katex.min.js"></script>
   <script src="editor.js"></script>

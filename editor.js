@@ -6,14 +6,13 @@
 // Top: plain-text summary (shown on the Scholar card). Bottom: rich notes.
 //
 // Stored note: { id, title, authors, url, scholarUrl, text (summary), body (clean HTML),
-//                bodyWords, images, collapsed, created, updated }
-// Images live separately as  img:<imageId> -> { data (data URL), note, ts }  and are
-// referenced from the body as <img data-img="imageId">.
+//                bodyWords, collapsed, created, updated }
+// Sketches live inside the body as <span data-sketch="…">: only the pen strokes,
+// packed small, so they sync with the rest of the note.
 (() => {
   'use strict';
 
   const PREFIX = 'note:';
-  const IMG = 'img:';
   const local = chrome.storage.local;
 
   const params = new URLSearchParams(location.search);
@@ -31,7 +30,107 @@
   let dirty = false;
   let saveTimer = null;
   let savedRange = null;    // last selection inside the body
-  const imgCache = new Map();
+
+  // =====================================================================
+  // Sketch format. data-sketch holds numbers written as base-64 varints
+  // (5 bits per character, the 6th bit says "more follows"):
+  //   header [version=1, width, height]
+  //   then, after each '.', one stroke [colour, width, x0, y0, dx1, dy1, …]
+  // in canvas units, with the deltas zigzag-coded so small moves take 1 character.
+  // =====================================================================
+
+  const SK_W = 600;
+  const SK_COLORS = ['#222222', '#d32f2f', '#1e63d6', '#2e7d32', '#ef6c00', '#fdd835'];
+  const SK_HILITE = 5;                  // the yellow is a see-through highlighter
+  const SK_WIDTHS = [2, 4, 8];
+  const SK_MAX = 12000;                 // characters (= bytes) per sketch
+  const SK_ATTR_MAX = 20000;            // what the sanitizer accepts
+  const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const zz = (n) => (n >= 0 ? n * 2 : -n * 2 - 1);
+  const unzz = (z) => (z % 2 ? -(z + 1) / 2 : z / 2);
+
+  function putNum(out, v) {
+    do {
+      const d = v % 32;
+      v = Math.floor(v / 32);
+      out.push(B64[d + (v > 0 ? 32 : 0)]);
+    } while (v > 0);
+  }
+
+  function readNums(s) {
+    const out = [];
+    let v = 0;
+    let mul = 1;
+    for (const ch of s) {
+      const i = B64.indexOf(ch);
+      if (i < 0 || mul > 2 ** 30) throw new Error('bad sketch');
+      v += (i % 32) * mul;
+      if (i >= 32) mul *= 32;
+      else { out.push(v); v = 0; mul = 1; }
+    }
+    if (mul !== 1) throw new Error('bad sketch');
+    return out;
+  }
+
+  function encodeSketch(sk) {
+    const head = [];
+    [1, sk.w, sk.h].forEach((n) => putNum(head, n));
+    let s = head.join('');
+    for (const st of sk.strokes) {
+      const o = [];
+      let [px, py] = st.pts[0];
+      [st.c, st.w, px, py].forEach((n) => putNum(o, n));
+      for (let i = 1; i < st.pts.length; i++) {
+        const [x, y] = st.pts[i];
+        putNum(o, zz(x - px));
+        putNum(o, zz(y - py));
+        px = x;
+        py = y;
+      }
+      s += '.' + o.join('');
+    }
+    return s;
+  }
+
+  // Returns { w, h, strokes: [{ c, w, pts: [[x, y], …] }] }, or null if it isn't a valid sketch.
+  function decodeSketch(s) {
+    if (typeof s !== 'string' || s.length > SK_ATTR_MAX || !/^[A-Za-z0-9_.-]+$/.test(s)) return null;
+    try {
+      const [head, ...parts] = s.split('.');
+      const [v, w, h] = readNums(head);
+      if (v !== 1 || !(w >= 50 && w <= 2000) || !(h >= 50 && h <= 2000)) return null;
+      const strokes = parts.map((p) => {
+        const n = readNums(p);
+        if (n.length < 4 || n.length % 2 || n[0] >= SK_COLORS.length || n[1] < 1 || n[1] > 40) throw new Error('bad stroke');
+        const pts = [[n[2], n[3]]];
+        for (let i = 4; i < n.length; i += 2) {
+          const [x, y] = pts[pts.length - 1];
+          pts.push([x + unzz(n[i]), y + unzz(n[i + 1])]);
+        }
+        return { c: n[0], w: n[1], pts };
+      });
+      return { w, h, strokes };
+    } catch {
+      return null;
+    }
+  }
+
+  const strokeWidth = (st) => (st.c === SK_HILITE ? st.w * 3 : st.w);
+
+  // A smooth SVG path through the points (also used on the canvas via Path2D).
+  function strokePath(pts) {
+    const f = (n) => Math.round(n * 10) / 10;
+    const [x0, y0] = pts[0];
+    if (pts.length === 1) return `M${f(x0)} ${f(y0)}l0.01 0`; // a dot
+    let d = `M${f(x0)} ${f(y0)}`;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const [x, y] = pts[i];
+      const [nx, ny] = pts[i + 1];
+      d += `Q${f(x)} ${f(y)} ${f((x + nx) / 2)} ${f((y + ny) / 2)}`;
+    }
+    const [xl, yl] = pts[pts.length - 1];
+    return d + `L${f(xl)} ${f(yl)}`;
+  }
 
   // =====================================================================
   // Sanitising: everything that becomes HTML goes through here. Only an
@@ -40,13 +139,13 @@
 
   const DROP = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'FRAME', 'OBJECT', 'EMBED', 'NOSCRIPT', 'TEMPLATE',
     'HEAD', 'TITLE', 'META', 'LINK', 'BASE', 'SVG', 'MATH', 'FORM', 'INPUT', 'BUTTON', 'SELECT',
-    'TEXTAREA', 'OPTION', 'CANVAS', 'VIDEO', 'AUDIO', 'SOURCE', 'TRACK', 'PICTURE', 'MAP', 'AREA']);
+    'TEXTAREA', 'OPTION', 'CANVAS', 'VIDEO', 'AUDIO', 'SOURCE', 'TRACK', 'PICTURE', 'MAP', 'AREA', 'IMG']);
   const MAP = {
     B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u', INS: 'u', S: 's', STRIKE: 's', DEL: 's',
     H1: 'h1', H2: 'h2', H3: 'h3', H4: 'h3', H5: 'h3', H6: 'h3',
     P: 'p', DIV: 'div', BR: 'br', HR: 'hr', UL: 'ul', OL: 'ol', LI: 'li',
     BLOCKQUOTE: 'blockquote', PRE: 'pre', CODE: 'code', KBD: 'code', A: 'a', MARK: 'mark',
-    SPAN: 'span', SUB: 'sub', SUP: 'sup', IMG: 'img',
+    SPAN: 'span', SUB: 'sub', SUP: 'sup',
     TABLE: 'table', THEAD: 'thead', TBODY: 'tbody', TFOOT: 'tbody', TR: 'tr', TH: 'th', TD: 'td',
   };
   const COLOR = /^(#[0-9a-f]{3,8}|rgba?\(\s*[\d.]+%?\s*,\s*[\d.]+%?\s*,\s*[\d.]+%?\s*(,\s*[\d.]+\s*)?\)|[a-z]{3,20})$/i;
@@ -78,6 +177,17 @@
         continue;
       }
 
+      // Sketch: keep only the stroke data (checked); it's redrawn on load.
+      if (node.hasAttribute('data-sketch')) {
+        const data = node.getAttribute('data-sketch');
+        if (decodeSketch(data)) {
+          const s = document.createElement('span');
+          s.setAttribute('data-sketch', data);
+          dest.appendChild(s);
+        }
+        continue;
+      }
+
       let name = MAP[tag];
       if (!name) { clean(node, dest); continue; } // unknown wrapper: keep its contents
 
@@ -85,17 +195,6 @@
 
       // Google Docs wraps whole pastes in <b style="font-weight:normal">.
       if (name === 'b' && /font-weight\s*:\s*(normal|[1-5]00)\b/.test(style)) { clean(node, dest); continue; }
-
-      if (name === 'img') {
-        const imgId = node.getAttribute('data-img') || '';
-        if (!/^[a-z0-9]{4,40}$/i.test(imgId)) continue; // only our own stored images
-        const img = document.createElement('img');
-        img.setAttribute('data-img', imgId);
-        const size = node.getAttribute('data-size');
-        if (/^[sml]$/.test(size || '')) img.setAttribute('data-size', size);
-        dest.appendChild(img);
-        continue;
-      }
 
       // Spans: keep highlight/colour; turn inline bold/italic/underline/strike styles into tags.
       let wrapTarget = dest;
@@ -157,7 +256,7 @@
   }
 
   // =====================================================================
-  // Rendering stored HTML (maths + images)
+  // Rendering stored HTML (maths + sketches)
   // =====================================================================
 
   function renderMath(el) {
@@ -173,27 +272,35 @@
     }
   }
 
-  const MISSING_IMG = 'data:image/svg+xml,' + encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="80"><rect x="1" y="1" width="298" height="78" rx="6" ' +
-    'fill="#f6f6f6" stroke="#ccc" stroke-dasharray="4"/><text x="150" y="44" font-family="Arial" font-size="12" ' +
-    'fill="#888" text-anchor="middle">Image is on another computer (images don\'t sync)</text></svg>');
-
-  async function loadImg(el) {
-    const imgId = el.getAttribute('data-img');
-    let data = imgCache.get(imgId);
-    if (!data) {
-      data = (await local.get(IMG + imgId))[IMG + imgId]?.data;
-      if (data && /^data:image\/(png|jpeg|webp|gif);base64,/.test(data)) imgCache.set(imgId, data);
-      else data = null;
+  // Draw a sketch element's strokes as SVG (built from numbers only, never from markup).
+  function renderSketch(el) {
+    el.removeAttribute('data-new');
+    el.contentEditable = 'false';
+    const sk = decodeSketch(el.getAttribute('data-sketch'));
+    el.replaceChildren();
+    el.classList.toggle('broken', !sk);
+    if (!sk) return;
+    el.title = 'Click to edit the sketch';
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${sk.w} ${sk.h}`);
+    for (const st of sk.strokes) {
+      const p = document.createElementNS(NS, 'path');
+      p.setAttribute('d', strokePath(st.pts));
+      p.setAttribute('fill', 'none');
+      p.setAttribute('stroke', SK_COLORS[st.c]);
+      p.setAttribute('stroke-width', strokeWidth(st));
+      p.setAttribute('stroke-linecap', 'round');
+      p.setAttribute('stroke-linejoin', 'round');
+      if (st.c === SK_HILITE) p.setAttribute('stroke-opacity', '0.4');
+      svg.appendChild(p);
     }
-    el.src = data || MISSING_IMG;
-    el.classList.toggle('missing', !data);
-    el.alt = data ? 'Image' : 'Image not available on this computer';
+    el.appendChild(svg);
   }
 
   function hydrate(root = bodyEl) {
     root.querySelectorAll('[data-tex]').forEach((m) => { if (!m.querySelector('.katex')) renderMath(m); });
-    root.querySelectorAll('img[data-img]').forEach((i) => { if (!i.getAttribute('src')) loadImg(i); });
+    root.querySelectorAll('[data-sketch]').forEach((s) => { if (!s.querySelector('svg')) renderSketch(s); });
   }
 
   // =====================================================================
@@ -201,7 +308,7 @@
   // =====================================================================
 
   const isBodyEmpty = () =>
-    !bodyEl.textContent.replace(/​/g, '').trim() && !bodyEl.querySelector('img, [data-tex], table, hr');
+    !bodyEl.textContent.replace(/​/g, '').trim() && !bodyEl.querySelector('[data-sketch], [data-tex], table, hr');
 
   function setStatus(t) { $('status').textContent = t; }
   const fmtDate = (ts) => new Date(ts).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
@@ -217,8 +324,11 @@
   function updateFooter() {
     const words = isBodyEmpty() ? 0 : (bodyEl.innerText.match(/\S+/g) || []).length;
     $('words').textContent = words ? `${words} word${words === 1 ? '' : 's'}` : '';
-    const imgs = bodyEl.querySelectorAll('img[data-img]').length;
-    $('img-info').textContent = imgs ? `${imgs} image${imgs === 1 ? '' : 's'} · images stay on this computer` : '';
+    const sketches = [...bodyEl.querySelectorAll('[data-sketch]')];
+    const bytes = sketches.reduce((t, s) => t + (s.getAttribute('data-sketch')?.length || 0), 0);
+    $('sketch-info').textContent = sketches.length
+      ? `${sketches.length} sketch${sketches.length === 1 ? '' : 'es'} · ${(bytes / 1024).toFixed(1)} KB`
+      : '';
   }
 
   function fill(n) {
@@ -262,7 +372,6 @@
       return local.remove(key);
     }
     const now = Date.now();
-    const images = [...new Set([...body.matchAll(/data-img="([a-z0-9]+)"/gi)].map((m) => m[1]))];
     note = {
       ...info,
       ...(note || {}),
@@ -270,11 +379,11 @@
       text,
       body,
       bodyWords: countWords(body),
-      images,
       collapsed: note?.collapsed || false,
       created: note?.created || now,
       updated: now,
     };
+    delete note.images; // from versions that stored images
     const p = local.set({ [key]: note });
     p.then(() => { if (!dirty) setStatus('Saved'); });
     return p;
@@ -301,12 +410,6 @@
           setStatus('Updated ' + fmtDate(note.updated));
         }
       }
-    }
-    // An image arrived (e.g. after Import) that the body was waiting for.
-    for (const k of Object.keys(changes)) {
-      if (!k.startsWith(IMG) || !changes[k].newValue) continue;
-      imgCache.delete(k.slice(IMG.length));
-      bodyEl.querySelectorAll(`img[data-img="${CSS.escape(k.slice(IMG.length))}"]`).forEach(loadImg);
     }
   });
 
@@ -397,7 +500,7 @@
       case 'link': openLinkPop(); break;
       case 'math': insertMath(); break;
       case 'table': insertTable(); break;
-      case 'image': $('img-file').click(); break;
+      case 'sketch': openSketch(null); break;
       case 'removeFormat':
         document.execCommand('removeFormat');
         document.execCommand('unlink');
@@ -745,85 +848,316 @@
   }
 
   // =====================================================================
-  // Images
+  // Sketch pad
   // =====================================================================
 
-  const newImgId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const pad = $('sketch-pad');
+  const cv = $('sk-canvas');
+  const ctx = cv.getContext('2d');
+  let sk = null;            // { w, h, strokes } being edited
+  let skTarget = null;      // the sketch element being edited, or null for a new one
+  let skRange = null;       // where a new sketch goes
+  let skColor = 0;
+  let skWidth = 1;          // index into SK_WIDTHS
+  let skErase = false;
+  let skUndo = [];
+  let skRedo = [];
+  let drawing = null;       // stroke in progress
+  let erasing = false;
+  let erasedThisDrag = false;
 
-  function toDataURL(blob) {
-    return new Promise((res, rej) => {
-      const fr = new FileReader();
-      fr.onload = () => res(fr.result);
-      fr.onerror = rej;
-      fr.readAsDataURL(blob);
-    });
-  }
-
-  // Shrink big screenshots and store them as WebP.
-  async function compress(file) {
-    const bmp = await createImageBitmap(file);
-    const MAX = 1800;
-    const scale = Math.min(1, MAX / Math.max(bmp.width, bmp.height));
-    const w = Math.round(bmp.width * scale);
-    const h = Math.round(bmp.height * scale);
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    c.getContext('2d').drawImage(bmp, 0, 0, w, h);
-    const webp = await new Promise((r) => c.toBlob(r, 'image/webp', 0.9));
-    const keepOriginal = scale === 1 && /^image\/(png|jpeg|webp)$/.test(file.type) && file.size <= (webp?.size || Infinity);
-    return toDataURL(keepOriginal ? file : webp);
-  }
-
-  async function insertImages(files) {
-    const imgs = [...files].filter((f) => f.type.startsWith('image/'));
-    for (const f of imgs) {
-      setStatus('Adding image…');
-      try {
-        const data = await compress(f);
-        const imgId = newImgId();
-        await local.set({ [IMG + imgId]: { data, note: id, ts: Date.now() } });
-        imgCache.set(imgId, data);
-        const el = insertMarked(`<img data-img="${imgId}" src="${data}" data-new="1">`, 'img[data-new]');
-        if (el) el.src = data;
-      } catch (err) {
-        setStatus('Could not add image');
-        console.error(err);
-      }
-    }
-    if (imgs.length) scheduleSave();
-  }
-
-  $('img-file').addEventListener('change', (e) => {
-    insertImages(e.target.files);
-    e.target.value = '';
+  SK_COLORS.forEach((c, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'sk-color';
+    b.style.background = c;
+    b.dataset.c = i;
+    b.title = i === SK_HILITE ? 'Highlighter' : 'Pen';
+    $('sk-colors').appendChild(b);
+  });
+  SK_WIDTHS.forEach((w, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.w = i;
+    b.title = ['Thin', 'Medium', 'Thick'][i];
+    const dot = document.createElement('span');
+    dot.className = 'sk-dot';
+    dot.style.width = dot.style.height = w + 2 + 'px';
+    b.appendChild(dot);
+    $('sk-widths').appendChild(b);
   });
 
-  let curImg = null;
-  function selectImg(img) {
+  function setTool() {
+    for (const b of $('sk-colors').children) b.classList.toggle('on', !skErase && +b.dataset.c === skColor);
+    for (const b of $('sk-widths').children) b.classList.toggle('on', +b.dataset.w === skWidth);
+    $('sk-eraser').classList.toggle('on', skErase);
+    cv.classList.toggle('erase', skErase);
+  }
+
+  $('sk-colors').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    skColor = +b.dataset.c;
+    skErase = false;
+    setTool();
+  });
+  $('sk-widths').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    skWidth = +b.dataset.w;
+    skErase = false;
+    setTool();
+  });
+  $('sk-eraser').addEventListener('click', () => { skErase = !skErase; setTool(); });
+
+  function openSketch(el) {
     closePops();
-    curImg = img;
-    img.classList.add('sel');
-    const r = document.createRange();
-    r.selectNode(img);
-    sel().removeAllRanges();
-    sel().addRange(r);
-    const bar = $('img-bar');
-    bar.hidden = false;
-    for (const b of bar.querySelectorAll('button')) b.classList.toggle('on', (img.getAttribute('data-size') || '') === b.dataset.size);
-    place(bar, img.getBoundingClientRect(), true);
+    hideBars();
+    skTarget = el;
+    const s = sel();
+    skRange = s.rangeCount && inBody(s.getRangeAt(0).commonAncestorContainer) ? s.getRangeAt(0).cloneRange()
+      : savedRange?.cloneRange() || null;
+    const old = el && decodeSketch(el.getAttribute('data-sketch'));
+    sk = old ? { ...old, strokes: old.strokes.slice() } : { w: SK_W, h: 360, strokes: [] };
+    skUndo = [];
+    skRedo = [];
+    drawing = null;
+    const hSel = $('sk-height');
+    if (![...hSel.options].some((o) => +o.value === sk.h)) hSel.add(new Option(sk.h + ' px', sk.h));
+    hSel.value = String(sk.h);
+    $('sk-remove').hidden = !el;
+    pad.hidden = false;
+    setTool();
+    fitCanvas();
   }
 
-  $('img-bar').addEventListener('mousedown', (e) => e.preventDefault());
-  $('img-bar').addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-size]');
-    if (!b || !curImg) return;
-    if (b.dataset.size === 'delete') curImg.remove();
-    else if (b.dataset.size) curImg.setAttribute('data-size', b.dataset.size);
-    else curImg.removeAttribute('data-size');
-    hideBars();
-    scheduleSave();
+  // Size the canvas to fit the window, keeping the sketch's proportions.
+  function fitCanvas() {
+    if (pad.hidden) return;
+    const box = pad.querySelector('.sk-box');
+    const stage = cv.parentElement;
+    const others = box.offsetHeight - stage.offsetHeight;
+    const availW = stage.clientWidth;
+    const availH = Math.max(120, innerHeight - 16 - others);
+    const cssW = Math.floor(Math.min(availW - 2, availH * sk.w / sk.h));
+    const cssH = Math.round(cssW * sk.h / sk.w);
+    const dpr = devicePixelRatio || 1;
+    cv.style.width = cssW + 'px';
+    cv.style.height = cssH + 'px';
+    cv.width = Math.round(cssW * dpr);
+    cv.height = Math.round(cssH * dpr);
+    redraw();
+  }
+
+  function redraw() {
+    const k = cv.width / sk.w;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const st of drawing ? [...sk.strokes, drawing] : sk.strokes) {
+      ctx.strokeStyle = SK_COLORS[st.c];
+      ctx.lineWidth = strokeWidth(st);
+      ctx.globalAlpha = st.c === SK_HILITE ? 0.4 : 1;
+      ctx.stroke(new Path2D(strokePath(st.pts)));
+    }
+    ctx.globalAlpha = 1;
+    if (!drawing) updatePadState();
+  }
+
+  function updatePadState() {
+    const n = sk.strokes.length ? encodeSketch(sk).length : 0;
+    const over = n > SK_MAX;
+    const size = $('sk-size');
+    size.textContent = n ? `${(n / 1024).toFixed(1)} KB` + (over ? ` · too big to sync (max ${SK_MAX / 1000} KB): erase or undo some strokes` : '') : '';
+    size.title = 'Sketches sync with your notes; Chrome sync holds about 100 KB in total.';
+    size.classList.toggle('warn', n > SK_MAX * 0.8);
+    $('sk-done').disabled = over;
+    $('sk-undo').disabled = !skUndo.length;
+    $('sk-redo').disabled = !skRedo.length;
+    $('sk-clear').disabled = !sk.strokes.length;
+  }
+
+  function pushUndo() {
+    skUndo.push(sk.strokes.slice());
+    if (skUndo.length > 200) skUndo.shift();
+    skRedo = [];
+  }
+  function undoSketch() {
+    if (!skUndo.length) return;
+    skRedo.push(sk.strokes);
+    sk.strokes = skUndo.pop();
+    redraw();
+  }
+  function redoSketch() {
+    if (!skRedo.length) return;
+    skUndo.push(sk.strokes);
+    sk.strokes = skRedo.pop();
+    redraw();
+  }
+  $('sk-undo').addEventListener('click', undoSketch);
+  $('sk-redo').addEventListener('click', redoSketch);
+  $('sk-clear').addEventListener('click', () => {
+    if (!sk.strokes.length) return;
+    pushUndo();
+    sk.strokes = [];
+    redraw();
   });
+
+  $('sk-height').addEventListener('change', (e) => {
+    const h = +e.target.value;
+    let maxY = 0;
+    for (const st of sk.strokes) for (const p of st.pts) maxY = Math.max(maxY, p[1]);
+    if (maxY > h) {
+      e.target.value = String(sk.h);
+      $('sk-size').textContent = 'Erase the lower part of the sketch first';
+      $('sk-size').classList.add('warn');
+      return;
+    }
+    sk.h = h;
+    fitCanvas();
+  });
+
+  // Pointer position in sketch units.
+  function padPoint(e) {
+    const r = cv.getBoundingClientRect();
+    const x = ((e.clientX - r.left) / r.width) * sk.w;
+    const y = ((e.clientY - r.top) / r.height) * sk.h;
+    return [Math.min(Math.max(x, 0), sk.w), Math.min(Math.max(y, 0), sk.h)];
+  }
+
+  function segDist(p, a, b) {
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const len = dx * dx + dy * dy;
+    const t = len ? Math.min(1, Math.max(0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len)) : 0;
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  }
+
+  // Drop points that barely change the line's shape (Ramer–Douglas–Peucker).
+  function simplify(pts, eps) {
+    if (pts.length < 3) return pts;
+    const keep = new Uint8Array(pts.length);
+    keep[0] = keep[pts.length - 1] = 1;
+    const stack = [[0, pts.length - 1]];
+    while (stack.length) {
+      const [a, b] = stack.pop();
+      let max = 0;
+      let at = -1;
+      for (let i = a + 1; i < b; i++) {
+        const d = segDist(pts[i], pts[a], pts[b]);
+        if (d > max) { max = d; at = i; }
+      }
+      if (max > eps) { keep[at] = 1; stack.push([a, at], [at, b]); }
+    }
+    return pts.filter((_, i) => keep[i]);
+  }
+
+  function eraseAt(p) {
+    const reach = 6 * (sk.w / cv.getBoundingClientRect().width); // 6 screen px
+    for (let i = sk.strokes.length - 1; i >= 0; i--) {
+      const st = sk.strokes[i];
+      const r = reach + strokeWidth(st) / 2;
+      const hit = st.pts.length === 1
+        ? Math.hypot(st.pts[0][0] - p[0], st.pts[0][1] - p[1]) <= r
+        : st.pts.some((q, j) => j > 0 && segDist(p, st.pts[j - 1], q) <= r);
+      if (!hit) continue;
+      if (!erasedThisDrag) { pushUndo(); erasedThisDrag = true; }
+      sk.strokes = sk.strokes.filter((_, j) => j !== i);
+      redraw();
+      return;
+    }
+  }
+
+  cv.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    cv.setPointerCapture(e.pointerId);
+    if (skErase || e.button === 5) { // 5: a pen's eraser end
+      erasing = true;
+      erasedThisDrag = false;
+      eraseAt(padPoint(e));
+      return;
+    }
+    drawing = { c: skColor, w: SK_WIDTHS[skWidth], pts: [padPoint(e)] };
+    redraw();
+  });
+
+  cv.addEventListener('pointermove', (e) => {
+    if (!drawing && !erasing) return;
+    const events = e.getCoalescedEvents?.() || [e];
+    for (const ev of events.length ? events : [e]) {
+      const p = padPoint(ev);
+      if (erasing) { eraseAt(p); continue; }
+      const last = drawing.pts[drawing.pts.length - 1];
+      if (Math.hypot(p[0] - last[0], p[1] - last[1]) >= 0.5) drawing.pts.push(p);
+    }
+    if (drawing) redraw();
+  });
+
+  function endStroke() {
+    erasing = false;
+    if (!drawing) return;
+    const pts = [];
+    for (const [x, y] of simplify(drawing.pts, 0.8)) {
+      const q = [Math.round(x), Math.round(y)];
+      const prev = pts[pts.length - 1];
+      if (!prev || prev[0] !== q[0] || prev[1] !== q[1]) pts.push(q);
+    }
+    const st = { c: drawing.c, w: drawing.w, pts };
+    drawing = null;
+    pushUndo();
+    sk.strokes = [...sk.strokes, st];
+    redraw();
+  }
+  cv.addEventListener('pointerup', endStroke);
+  cv.addEventListener('pointercancel', endStroke);
+
+  function removeSketch(el) {
+    const after = el.nextSibling;
+    el.remove();
+    if (after?.nodeType === 3 && after.data === '​') after.remove();
+  }
+
+  // action: 'done' | 'cancel' | 'remove'
+  function finishSketch(action) {
+    if (pad.hidden) return;
+    if (drawing) endStroke();
+    pad.hidden = true;
+    const el = skTarget;
+    skTarget = null;
+    bodyEl.focus();
+    if (action === 'cancel') {
+      if (!el && skRange && inBody(skRange.commonAncestorContainer)) { sel().removeAllRanges(); sel().addRange(skRange); }
+      return;
+    }
+    if (action === 'remove' || !sk.strokes.length) {
+      if (el) { removeSketch(el); scheduleSave(); }
+      return;
+    }
+    const data = encodeSketch(sk);
+    if (el) {
+      el.setAttribute('data-sketch', data);
+      renderSketch(el);
+      caretAfter(el.nextSibling?.nodeType === 3 ? el.nextSibling : el);
+    } else {
+      if (skRange && inBody(skRange.commonAncestorContainer)) { sel().removeAllRanges(); sel().addRange(skRange); }
+      // The ✏ is a placeholder so the browser doesn't drop an empty element; it's replaced by the drawing.
+      const n = insertMarked(`<span data-sketch="${data}" data-new="1">✏</span>​`, '[data-sketch][data-new]');
+      if (n) renderSketch(n);
+    }
+    scheduleSave();
+  }
+
+  $('sk-done').addEventListener('click', () => finishSketch('done'));
+  $('sk-cancel').addEventListener('click', () => finishSketch('cancel'));
+  $('sk-remove').addEventListener('click', () => finishSketch('remove'));
+  // Clicking the dark backdrop counts as Done (nothing is lost).
+  pad.addEventListener('mousedown', (e) => {
+    if (e.target === pad && !$('sk-done').disabled) finishSketch('done');
+  });
+  window.addEventListener('resize', fitCanvas);
 
   // =====================================================================
   // Body events
@@ -831,8 +1165,8 @@
 
   bodyEl.addEventListener('input', (e) => {
     if (e.inputType === 'insertText' && e.data === '$') tryAutoMath();
-    // A table or image that was just deleted takes its tools with it.
-    if ((curCell && !curCell.isConnected) || (curImg && !curImg.isConnected)) hideBars();
+    // A table that was just deleted takes its tools with it.
+    if (curCell && !curCell.isConnected) hideBars();
     scheduleSave();
   });
 
@@ -844,16 +1178,21 @@
   bodyEl.addEventListener('click', (e) => {
     const m = e.target.closest('[data-tex]');
     if (m && bodyEl.contains(m)) { openMathPop(m); return; }
-    if (e.target.tagName === 'IMG' && !e.target.classList.contains('missing')) { selectImg(e.target); return; }
+    const s = e.target.closest('[data-sketch]');
+    if (s && bodyEl.contains(s) && !s.classList.contains('broken')) { openSketch(s); return; }
     const a = e.target.closest('a[href]');
     if (a && (e.ctrlKey || e.metaKey)) { e.preventDefault(); window.open(a.href, '_blank', 'noopener'); }
   });
 
   bodyEl.addEventListener('paste', (e) => {
     const dt = e.clipboardData;
-    const files = [...(dt?.files || [])].filter((f) => f.type.startsWith('image/'));
-    if (files.length) { e.preventDefault(); insertImages(files); return; }
     const html = dt?.getData('text/html');
+    // Images aren't kept (they're too big to sync): don't let the browser paste one in.
+    if (!html && !dt?.getData('text/plain') && [...(dt?.files || [])].length) {
+      e.preventDefault();
+      setStatus('Images aren’t supported: use ✏ to sketch');
+      return;
+    }
     if (html && !closestIn(sel().anchorNode, 'pre')) {
       e.preventDefault();
       document.execCommand('insertHTML', false, sanitize(html));
@@ -867,12 +1206,9 @@
     if ([...(e.dataTransfer?.items || [])].some((i) => i.kind === 'file')) e.preventDefault();
   });
   bodyEl.addEventListener('drop', (e) => {
-    const files = [...(e.dataTransfer?.files || [])].filter((f) => f.type.startsWith('image/'));
-    if (!files.length) return;
-    e.preventDefault();
-    const r = document.caretRangeFromPoint?.(e.clientX, e.clientY);
-    if (r) { sel().removeAllRanges(); sel().addRange(r); }
-    insertImages(files);
+    if (!(e.dataTransfer?.files || []).length) return;
+    e.preventDefault(); // dropped files (images included) aren't supported
+    setStatus('Images aren’t supported: use ✏ to sketch');
   });
 
   document.addEventListener('selectionchange', () => {
@@ -893,15 +1229,6 @@
         place(bar, cell.closest('table').getBoundingClientRect(), false, true);
       } else {
         $('table-bar').hidden = true;
-      }
-    }
-    if (curImg && !(s.anchorNode === curImg.parentNode && s.getRangeAt(0).toString() === '')) {
-      // keep the image bar only while the image itself is selected
-      const r = s.getRangeAt(0);
-      if (!(r.startContainer === curImg.parentNode && r.endOffset - r.startOffset === 1)) {
-        curImg.classList.remove('sel');
-        curImg = null;
-        $('img-bar').hidden = true;
       }
     }
   });
@@ -925,9 +1252,6 @@
 
   function hideBars() {
     $('table-bar').hidden = true;
-    $('img-bar').hidden = true;
-    curImg?.classList.remove('sel');
-    curImg = null;
     curCell?.classList.remove('cur');
     curCell = null;
   }
@@ -1017,18 +1341,25 @@
     btn.style.width = '';
     clearTimeout(saveTimer);
     dirty = false;
-    const imgs = [...bodyEl.querySelectorAll('img[data-img]')].map((i) => IMG + i.getAttribute('data-img'));
     note = null;
-    await local.remove([PREFIX + id, ...imgs]);
+    await local.remove(PREFIX + id);
     if (layout === 'modal') parent.postMessage({ type: 'gsn-editor-close' }, '*');
     else { fill(null); setStatus('Deleted'); }
   });
 
   document.addEventListener('keydown', (e) => {
     const k = e.key.toLowerCase();
+    // While the sketch pad is open, keys belong to it.
+    if (!pad.hidden) {
+      if (e.key === 'Escape') { e.preventDefault(); finishSketch('cancel'); }
+      else if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); if (e.shiftKey) redoSketch(); else undoSketch(); }
+      else if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); redoSketch(); }
+      else if (e.key === 'Enter' && !$('sk-done').disabled) { e.preventDefault(); finishSketch('done'); }
+      return;
+    }
     if (e.key === 'Escape') {
       if (mathTarget || !linkPop.hidden) { closePops(); return; }
-      if (!$('table-bar').hidden || !$('img-bar').hidden) { hideBars(); return; }
+      if (!$('table-bar').hidden) { hideBars(); return; }
       if (layout === 'modal') { e.preventDefault(); requestClose(); }
     }
     if ((e.ctrlKey || e.metaKey) && k === 's') { e.preventDefault(); save(); }
