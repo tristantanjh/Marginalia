@@ -15,13 +15,25 @@
       <span class="label" id="p-label">Note for the paper in this tab</span>
       <button id="p-unlink" type="button" title="Stop showing this paper's note in this tab">Not this paper</button>
     </div>
+    <div id="p-status" hidden></div>
     <iframe id="p-editor" title="Note editor"></iframe>
     <div id="p-resize" title="Drag to resize"></div>
   </section>
 
   <section id="hint">
-    Click a paper's link in a Google Scholar result (its title, <b>[PDF]</b> or
-    library link) and its note will appear here. Or click any note below to edit it here.
+    <p id="h-find" hidden></p>
+    <div id="h-access" hidden>
+      <p>Marginalia can recognise the paper on a publisher page, arXiv, PubMed and so on,
+      find it on Google Scholar, and let you take notes on it here. For that it needs
+      permission to read the page in this tab.</p>
+      <button id="h-allow" type="button">Allow finding papers on any page</button>
+    </div>
+    <form id="h-search" hidden>
+      <input id="h-title" type="search" placeholder="Paper title" aria-label="Paper title">
+      <button type="submit">Find on Scholar</button>
+    </form>
+    <p id="h-default">Open a paper's page (or click its link in a Google Scholar result) and its
+    note will appear here. Or click any note below to edit it here.</p>
   </section>
 
   <h2>All notes</h2>
@@ -40,6 +52,7 @@
     <div id="sync-status"></div>
     <label><input type="checkbox" id="visible"> Show notes on Scholar pages</label>
     <label><input type="checkbox" id="autoPanel"> Open this panel when I click a paper</label>
+    <label><input type="checkbox" id="detect"> On other pages (publisher sites, arXiv…), find the paper on Google Scholar</label>
     <p id="file-warn" hidden>
       ⚠ Notes can't follow downloaded PDFs yet. Open <code>chrome://extensions</code> →
       Marginalia → <b>Details</b> and turn on <b>Allow access to file URLs</b>.
@@ -52,6 +65,7 @@
     <button id="copy-log" type="button">Copy log</button>
   </details>
 
+  <script src="finder.js"></script>
   <script src="sidepanel.js"></script>
 </body>
 </html>

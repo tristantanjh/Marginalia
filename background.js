@@ -7,6 +7,9 @@
 // Session storage (cleared when the browser closes):
 //   pending:<sourceTabId> -> [{ paperId, info, href, kind, ts }]  recent result-link clicks
 //   tab:<tabId>           -> { paperId, info, url, onScholar, ts } tab is linked to a paper
+//                            (detected: true, pdfUrl, match, query when the side panel
+//                            found the paper on the page itself; see sidepanel.js)
+//   nodetect:<tabId>      -> url  "Not this paper" was clicked on this page
 //   dl:<downloadId>       -> { paperId, info }                     download in progress
 // Local storage (persistent):
 //   file:<path>           -> { paperId, info, name, ts }           downloaded file -> paper
@@ -175,6 +178,16 @@ chrome.webNavigation.onCommitted.addListener(async (d) => {
   const link = (await session.get(key))[key];
   if (!link) return;
 
+  // Found on the page by the side panel: it holds only while the tab stays on
+  // that page or opens its PDF. Elsewhere the panel looks at the new page.
+  if (link.detected) {
+    if (d.url === link.url) return; // reload
+    if (d.transitionType === 'link' && isPdfOf(link, d.url)) {
+      return session.set({ [key]: { ...link, url: d.url } });
+    }
+    return session.remove(key);
+  }
+
   if (scholar) {
     await session.set({ [key]: { ...link, url: d.url, onScholar: true } });
   } else if (USER_NAV.has(d.transitionType)) {
@@ -185,9 +198,29 @@ chrome.webNavigation.onCommitted.addListener(async (d) => {
   }
 });
 
+// A page that changes its address without loading (single-page sites).
+chrome.webNavigation.onHistoryStateUpdated.addListener(async (d) => {
+  if (d.frameId !== 0) return;
+  const key = 'tab:' + d.tabId;
+  const link = (await session.get(key))[key];
+  if (link?.detected && d.url !== link.url) await session.remove(key);
+});
+
+// The paper's PDF, opened from its page: the address its page named
+// (citation_pdf_url), or a PDF-looking address on the same site.
+function isPdfOf(link, url) {
+  if (link.pdfUrl && url === link.pdfUrl) return true;
+  try {
+    const host = (u) => new URL(u).hostname.replace(/^www\./, '');
+    return host(url) === host(link.url) && /pdf/i.test(new URL(url).pathname);
+  } catch {
+    return false;
+  }
+}
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   pendingMem.delete(tabId);
-  session.remove(['tab:' + tabId, 'pending:' + tabId]);
+  session.remove(['tab:' + tabId, 'pending:' + tabId, 'nodetect:' + tabId]);
 });
 
 // Prerendered pages swap in under a new tab id.
@@ -239,7 +272,7 @@ async function paperForDownload(item) {
     .filter(([k, l]) => k.startsWith('tab:') && !l.onScholar)
     .map(([, l]) => l);
   return (
-    links.find((l) => urls.includes(l.url)) ||
+    links.find((l) => urls.includes(l.url) || (l.pdfUrl && urls.includes(l.pdfUrl))) ||
     (item.referrer && links.find((l) => l.url === item.referrer)) ||
     null
   );

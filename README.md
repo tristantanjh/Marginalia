@@ -1,6 +1,6 @@
 # Marginalia
 
-A Chrome/Edge extension for writing quick notes on Google Scholar papers. A note shows as a card next to its result on Scholar, and in the browser's side panel when you open the paper itself (publisher page, PDF or library link). Both places edit the same note.
+A Chrome/Edge extension for writing quick notes on Google Scholar papers. A note shows as a card next to its result on Scholar, and in the browser's side panel when you open the paper itself (publisher page, PDF or library link), however you got there. Both places edit the same note.
 
 ## Install (developer mode)
 
@@ -39,6 +39,15 @@ After you change any file, click the reload icon on the extension card, then ref
 - The panel opens when you click a paper (if Chrome allows it), or with the toolbar icon. Once open, it stays open and follows the tab you're on.
 - **Not this paper** removes the link if the tab has moved on to something else. Typing a new address in the tab also removes it.
 
+**Papers you find anywhere else**
+- Open the side panel on any paper's page (a publisher's site, arXiv, PubMed, a repository…) and Marginalia recognises the paper, searches Google Scholar for it, and shows its note, ready to write in. Click the note's title to open the paper's Scholar page, where you can save it to My library or add labels.
+- The note is the same one Scholar shows beside that result, so it appears there too. A paper that already has a note (from Scholar or another site) opens that note.
+- **One-time setup:** the first time, the panel asks for permission to read the pages you open (**Allow finding papers on any page**). Chrome asks you to confirm. The setting **On other pages (publisher sites, arXiv…), find the paper on Google Scholar** turns this on and off.
+- The paper is recognised from the details publishers put in their pages for Google Scholar (title, authors, DOI). For a PDF, an arXiv id or DOI in its address is looked up on arXiv or Crossref. Otherwise type the title in the panel and click **Find on Scholar**.
+- Scholar is searched only for the page the panel is showing, once per paper per browser session (results are remembered). If Scholar asks to check you're not a robot, the panel says so: open Scholar, answer it, then click **Try again**. Marginalia doesn't ask Scholar again for 15 minutes on its own.
+- If Scholar doesn't have the paper (or it can't be reached), you can still write the note: its title opens a Scholar search instead, and Scholar pages find it by its title and first author. **Try again** later links it to the Scholar result.
+- The page's paper is shown while the tab stays on that page or opens its PDF. **Not this paper** stops it for that page.
+
 **Side panel**: also lists all notes, with search, delete, export/import (JSON) and settings. Click a note in the list to edit it right there in the panel, on whatever page you're on (handy while reading other sources). **Close** puts the panel back to the current tab's paper; switching to a tab linked to another paper shows that paper instead. The editor's **⤢** still opens a note in its own tab.
 
 **Notes grouped by My library label**
@@ -68,7 +77,8 @@ The private key behind the extension ID is kept **outside** this folder, at `..\
 
 ## Limitations
 
-- A tab is linked only when you open a result's link from the Scholar page. Pasting a copied link into a new tab isn't tracked.
+- On other sites, only pages that describe their paper (as almost every publisher, arXiv and PubMed page does for Google Scholar) are recognised. A PDF is recognised only by an arXiv id or DOI in its address; for others, type the title.
+- If the page's title differs a lot from Scholar's (a different version or a translated title), Scholar's result isn't matched. The note is then linked by title only.
 - Downloaded PDFs are recognised by file name. A renamed file isn't, and a PDF opened in another app (Adobe Reader, Edge's viewer when Chrome isn't the default…) can't show the panel.
 - The side panel can't open itself after a right-click or when you open a local file. Open it with the toolbar icon; it then stays open.
 - Removing the extension deletes its notes. Export a backup first.
@@ -80,6 +90,7 @@ The private key behind the extension ID is kept **outside** this folder, at `..\
 | `manifest.json` | Extension config (MV3), permissions, Scholar domains |
 | `content.js` / `content.css` | On Scholar: buttons, note cards, click tracking, reading My library labels |
 | `background.js` | Links the tab a paper opens in (and downloaded PDFs) to that paper |
+| `finder.js` / `pageinfo.js` | Side panel: recognises the paper on other pages (`pageinfo.js` is run in the page) and finds it on Scholar |
 | `sync.js` | Mirrors notes to Chrome sync (full notes in chunks) and merges changes from other computers |
 | `editor.html` / `.js` / `.css` | Full-note editor (summary + rich notes), used in the overlay, side panel and its own tab |
 | `lib/katex/` | KaTeX 0.16 maths renderer (MIT licence) |

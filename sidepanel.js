@@ -11,44 +11,281 @@ let editing = null;   // { id, info, chosen } of the paper shown in the editor
 let chosen = null;    // a note picked from the list, shown whatever page the tab is on
 let lastLink = '';    // tab + paper the current tab was last linked to
 let notes = [];
-let settings = { visible: true, autoPanel: true };
+let settings = { visible: true, autoPanel: true, detect: true };
 
 const editorUrl = (id, info, layout, focus) =>
   chrome.runtime.getURL('editor.html') + '?' +
   new URLSearchParams({ id, layout, info: JSON.stringify(info || {}), ...(focus ? { focus } : {}) });
 
 // ---------- Current tab's paper ----------
+// A tab is linked to a paper (session key tab:<tabId>) either by background.js,
+// when the tab was opened from a Scholar result, or by this panel, when it finds
+// the paper on the page itself (link.detected; see "Finding the paper" below).
 
 async function refreshTab() {
   const [tab] = await chrome.tabs.query({ active: true, windowId });
   tabId = tab?.id ?? null;
   const key = 'tab:' + tabId;
   const link = tabId != null ? (await session.get(key))[key] : null;
-  const linked = link && !link.onScholar ? { id: link.paperId, info: link.info } : null;
+  const linked = link && !link.onScholar ? { id: link.paperId, info: link.info, link } : null;
   // Moving to a tab linked to another paper shows that paper instead of the picked note.
   const linkKey = linked ? tabId + ':' + linked.id : '';
   if (linked && linkKey !== lastLink) chosen = null;
   lastLink = linkKey;
   showPaper(chosen || linked);
+  if (tab && !link) findPaper(tab);
+  else showFinding(null);
 }
 
 function showPaper(p) {
-  const changed = p?.id !== editing?.id;
+  // Reload the editor only when the paper changes (it saves itself as you type),
+  // or when its Scholar cluster becomes known, so its title links there.
+  const changed = p?.id !== editing?.id || (!!p && (p.info?.cluster || '') !== (editing?.info?.cluster || ''));
   editing = p;
   $('paper').hidden = !p;
   $('hint').hidden = !!p;
-  $('p-label').textContent = p?.chosen ? 'Note' : 'Note for the paper in this tab';
+  const detected = !p?.chosen && p?.link?.detected;
+  $('p-label').textContent = p?.chosen ? 'Note' : detected ? 'Note for the paper on this page' : 'Note for the paper in this tab';
   $('p-unlink').textContent = p?.chosen ? 'Close' : 'Not this paper';
   $('p-unlink').title = p?.chosen ? 'Close this note' : "Stop showing this paper's note in this tab";
-  // Only reload the editor when the paper changes (it saves itself as you type).
   if (changed) $('p-editor').src = p ? editorUrl(p.id, p.info, 'panel', 'none') : 'about:blank';
+  renderMatch(detected ? p.link : null);
   renderList();
 }
 
 $('p-unlink').addEventListener('click', async () => {
   if (editing?.chosen) { chosen = null; return refreshTab(); }
-  if (tabId != null) await session.remove('tab:' + tabId);
+  if (tabId == null) return;
+  // Don't find a paper on this page again until the tab moves on.
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (tab?.url) await session.set({ ['nodetect:' + tabId]: tab.url });
+  await session.remove('tab:' + tabId);
 });
+
+// ---------- Finding the paper on other pages ----------
+// On a page not opened from Scholar, read which paper it shows (finder.js),
+// search Scholar for it, and link the tab to its note: the note of that Scholar
+// result (so it shows beside the result on Scholar), an existing note on the
+// same paper, or else a new one keyed by DOI/title ("web-…") that Scholar
+// pages still find by its title.
+
+const attempts = new Map(); // tabId + ' ' + url -> { busy, view }: pages already looked at
+
+async function findPaper(tab) {
+  if (settings.detect === false) return showFinding(null);
+  if (!(await Finder.hasAccess())) return showFinding({ state: 'noaccess' });
+  if (!Finder.isWebPage(tab.url)) return showFinding(null);
+  const nd = 'nodetect:' + tab.id;
+  if ((await session.get(nd))[nd] === tab.url) return showFinding({ state: 'dismissed' });
+  // Wait for the page to load (the panel looks again when it has).
+  if (tab.status !== 'complete') return showFinding({ state: 'reading' }, tab.id);
+
+  const k = tab.id + ' ' + tab.url;
+  const prev = attempts.get(k);
+  if (prev) return showFinding(prev.view, tab.id);
+  const at = { busy: true, view: { state: 'reading' } };
+  attempts.set(k, at);
+  if (attempts.size > 300) attempts.delete(attempts.keys().next().value);
+  showFinding(at.view, tab.id);
+  try {
+    const p = await Finder.paperOnTab(tab);
+    if (!p) {
+      at.view = { state: 'nothing' };
+    } else {
+      at.view = { state: 'searching', title: p.title };
+      showFinding(at.view, tab.id);
+      await linkPaper(tab, p);
+      // Coming back to this address later looks again (cheap: the search is cached).
+      attempts.delete(k);
+      at.view = null;
+    }
+  } catch (err) {
+    console.warn('[Marginalia] finding the paper failed', err);
+    at.view = { state: 'nothing' };
+  } finally {
+    at.busy = false;
+  }
+  showFinding(at.view, tab.id);
+}
+
+// What the hint box says while no note is shown.
+function showFinding(view, forTab = tabId) {
+  if (forTab !== tabId) return;
+  const s = view?.state;
+  $('h-find').textContent =
+    s === 'reading' ? 'Looking for a paper on this page…'
+    : s === 'searching' ? `Searching Google Scholar for “${view.title}”…`
+    : s === 'nothing' ? "No paper recognised on this page. If it is one (a PDF, say), type its title:"
+    : s === 'dismissed' ? 'Not showing a note for this page. To find a paper by its title:'
+    : '';
+  $('h-find').hidden = !$('h-find').textContent;
+  $('h-access').hidden = s !== 'noaccess';
+  $('h-search').hidden = s !== 'nothing' && s !== 'dismissed';
+  $('h-default').hidden = s === 'reading' || s === 'searching';
+}
+
+// Where Scholar is for this user: the domain of their most recent note.
+function scholarOrigin() {
+  for (const n of notes) {
+    try {
+      const o = new URL(n.scholarUrl).origin;
+      if (Finder.isScholarUrl(o + '/')) return o;
+    } catch {}
+  }
+  return 'https://scholar.google.com';
+}
+
+// "Smith, John A." / "John A. Smith" -> "JA Smith", as Scholar writes authors
+// (so Scholar pages can match the note by title and first author).
+function scholarName(name) {
+  const n = (name || '').replace(/\s+/g, ' ').trim();
+  let last, given;
+  if (n.includes(',')) [last, given] = n.split(',').map((s) => s.trim());
+  else { const parts = n.split(' '); last = parts.pop(); given = parts.join(' '); }
+  const initials = (given || '').split(/[\s.\-]+/).filter(Boolean).map((w) => w[0].toUpperCase()).join('');
+  return [initials, last].filter(Boolean).join(' ');
+}
+const scholarAuthors = (list) =>
+  list.slice(0, 4).map(scholarName).join(', ') + (list.length > 4 ? '…' : '');
+
+// A note this paper already has: by Scholar id, cluster, DOI, then exact title.
+function existingNote(ids, cluster, p, found) {
+  const byId = notes.find((n) => ids.includes(n.id));
+  if (byId) return byId;
+  if (cluster) {
+    const c = notes.find((n) => noteCluster(n) === cluster);
+    if (c) return c;
+  }
+  if (p.doi) {
+    const d = notes.find((n) => n.doi && n.doi.toLowerCase() === p.doi.toLowerCase());
+    if (d) return d;
+  }
+  const titles = [found?.title, p.title].map(normTitle).filter((t) => t.length >= 20);
+  const hits = notes.filter((n) => titles.includes(normTitle(n.title)));
+  return hits.length === 1 ? hits[0] : null;
+}
+
+async function patchNote(id, patch) {
+  const key = PREFIX + id;
+  const cur = (await local.get(key))[key];
+  if (cur) await local.set({ [key]: { ...cur, ...patch, updated: Date.now() } });
+}
+
+// Search Scholar for paper p ({ title, authors[], doi, arxiv, pdfUrl }) and link
+// the tab to its note. force: search again even if a recent search is cached.
+// Returns false if the tab moved on meanwhile.
+async function linkPaper(tab, p, { force = false } = {}) {
+  const origin = scholarOrigin();
+  const r = await Finder.lookup(p, origin, { force });
+  const found = r.status === 'found' ? r.result : null;
+  const prov = Finder.provisionalId(p);
+  const extra = { ...(p.doi ? { doi: p.doi } : {}), ...(p.arxiv ? { arxiv: p.arxiv } : {}) };
+  const ex = existingNote([found?.id, found?.did, prov].filter(Boolean), found?.cluster, p, found);
+
+  let id, info;
+  if (ex) {
+    const { _bodyText, text, body, bodyWords, collapsed, created, updated, ...meta } = ex;
+    id = ex.id;
+    info = meta;
+    // A note made before Scholar was found: now it can link to the Scholar result.
+    if (found?.cluster && !noteCluster(ex)) {
+      info = { ...meta, cluster: found.cluster, scholarUrl: found.scholarUrl };
+      await patchNote(id, { cluster: found.cluster, scholarUrl: found.scholarUrl, ...extra });
+    }
+  } else if (found) {
+    id = found.id;
+    info = {
+      title: found.title, authors: found.authors, url: found.url || tab.url,
+      cluster: found.cluster, scholarUrl: found.scholarUrl, ...extra,
+    };
+  } else {
+    id = prov;
+    info = {
+      title: p.title, authors: scholarAuthors(p.authors || []), url: tab.url,
+      scholarUrl: `${origin}/scholar?q=${encodeURIComponent('"' + p.title + '"')}`, ...extra,
+    };
+  }
+
+  const now = await chrome.tabs.get(tab.id).catch(() => null);
+  if (!now || now.url !== tab.url) return false;
+  await session.set({
+    ['tab:' + tab.id]: {
+      paperId: id, info, url: tab.url, pdfUrl: p.pdfUrl || '', onScholar: false,
+      detected: true, match: found ? 'found' : r.status,
+      query: { title: p.title, authors: p.authors || [], doi: p.doi || '', arxiv: p.arxiv || '', pdfUrl: p.pdfUrl || '' },
+      ts: Date.now(),
+    },
+  });
+  return true;
+}
+
+// The line above the editor saying how the paper was matched on Scholar.
+function renderMatch(link) {
+  const el = $('p-status');
+  el.replaceChildren();
+  el.className = '';
+  el.hidden = !link;
+  if (!link) return;
+  const add = (tag, label, props = {}) => {
+    const x = Object.assign(document.createElement(tag), { textContent: label }, props);
+    el.append(x);
+    return x;
+  };
+  if (link.match === 'found' || link.info?.cluster) {
+    el.append('✓ Found on Google Scholar. Click the title to open it there (to save it to My library).');
+    return;
+  }
+  el.className = 'warn';
+  const searchUrl = link.info?.scholarUrl || scholarOrigin() + '/scholar';
+  if (link.match === 'blocked') {
+    el.append("⚠ Google Scholar wants to check you're not a robot. ");
+    add('a', 'Open Scholar', { href: searchUrl, target: '_blank' });
+    el.append(', answer it, then');
+  } else if (link.match === 'error') {
+    el.append("⚠ Couldn't reach Google Scholar.");
+  } else {
+    el.append('⚠ Not found on Google Scholar automatically. The title opens a Scholar search instead.');
+  }
+  add('button', 'Try again', { type: 'button', className: 'ps-btn' }).addEventListener('click', retryMatch);
+}
+
+async function retryMatch() {
+  const [tab] = await chrome.tabs.query({ active: true, windowId });
+  const key = 'tab:' + tab?.id;
+  const link = tab && (await session.get(key))[key];
+  if (!link?.query?.title) return;
+  $('p-status').className = '';
+  $('p-status').textContent = 'Searching Google Scholar…';
+  await linkPaper(tab, link.query, { force: true });
+  refreshTab();
+}
+
+$('h-search').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const title = $('h-title').value.replace(/\s+/g, ' ').trim();
+  const [tab] = await chrome.tabs.query({ active: true, windowId });
+  if (!title || !tab) return;
+  showFinding({ state: 'searching', title }, tab.id);
+  await session.remove('nodetect:' + tab.id);
+  if (await linkPaper(tab, { title, authors: [], doi: '', arxiv: '', pdfUrl: '' }, { force: true })) {
+    $('h-title').value = '';
+  } else {
+    refreshTab();
+  }
+});
+
+$('h-allow').addEventListener('click', async () => {
+  if (!(await Finder.requestAccess())) return;
+  settings.detect = true;
+  saveSettings();
+});
+
+chrome.permissions.onAdded.addListener(() => { updateDetectBox(); refreshTab(); });
+chrome.permissions.onRemoved.addListener(() => { updateDetectBox(); refreshTab(); });
+
+async function updateDetectBox() {
+  $('detect').checked = settings.detect !== false && (await Finder.hasAccess());
+}
 
 // Open a note from the list in the panel's editor, whatever page the tab is on.
 function chooseNote(n) {
@@ -87,9 +324,10 @@ async function loadNotes() {
     .map(([, v]) => ({ ...v, _bodyText: plain(v.body) }))
     .sort((a, b) => (b.updated || 0) - (a.updated || 0));
   library = { labels: {}, items: {}, ...(all[LIB_KEY] || {}) };
-  settings = { visible: true, autoPanel: true, ...(all[SETTINGS_KEY] || {}) };
+  settings = { visible: true, autoPanel: true, detect: true, ...(all[SETTINGS_KEY] || {}) };
   $('visible').checked = settings.visible !== false;
   $('autoPanel').checked = settings.autoPanel !== false;
+  updateDetectBox();
   renderList();
 }
 
@@ -260,6 +498,13 @@ function saveSettings() {
 }
 $('visible').addEventListener('change', saveSettings);
 $('autoPanel').addEventListener('change', saveSettings);
+$('detect').addEventListener('change', async () => {
+  // Turning it on asks for permission to read pages (once).
+  if ($('detect').checked && !(await Finder.requestAccess())) $('detect').checked = false;
+  settings.detect = $('detect').checked;
+  saveSettings();
+  refreshTab();
+});
 
 $('export').addEventListener('click', async () => {
   // Sketches are part of each note's body, so the notes are the whole backup.
@@ -349,6 +594,11 @@ chrome.extension.isAllowedFileSchemeAccess().then((ok) => ($('file-warn').hidden
 
 chrome.tabs.onActivated.addListener((info) => {
   if (info.windowId === windowId) refreshTab();
+});
+
+// The tab finished loading or moved to another address: look for its paper.
+chrome.tabs.onUpdated.addListener((id, change, tab) => {
+  if (id === tabId && tab.windowId === windowId && (change.status === 'complete' || change.url)) refreshTab();
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {

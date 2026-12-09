@@ -47,6 +47,38 @@ h2 { margin: 18px 0 8px; font-size: 13px; color: #555; text-transform: uppercase
   background: #f6f6f6;
   border-radius: 8px;
 }
+#hint p { margin: 0 0 8px; }
+#hint p:last-child { margin-bottom: 0; }
+#h-find { color: #444; }
+#h-access button, #h-search button, .ps-btn {
+  padding: 4px 10px;
+  border: 1px solid #c9b45a;
+  border-radius: 5px;
+  background: #fff1b8;
+  font: inherit;
+  cursor: pointer;
+}
+#h-access button:hover, #h-search button:hover, .ps-btn:hover { background: #ffe98a; }
+#h-access { margin-bottom: 8px; }
+#h-search { display: flex; gap: 6px; margin-bottom: 8px; }
+#h-title {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid #ccc;
+  border-radius: 5px;
+  font: inherit;
+}
+
+/* How the paper in this tab was matched on Google Scholar */
+#p-status {
+  padding: 4px 12px 6px;
+  font-size: 12px;
+  color: #666;
+}
+#p-status.warn { color: #8a5a00; }
+#p-status a { color: #1a5fb4; }
+#p-status .ps-btn { padding: 1px 8px; font-size: 12px; margin-left: 4px; }
 
 /* All notes */
 #search {
