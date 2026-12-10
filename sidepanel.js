@@ -43,12 +43,13 @@ function showPaper(p) {
   const changed = p?.id !== editing?.id || (!!p && (p.info?.cluster || '') !== (editing?.info?.cluster || ''));
   editing = p;
   $('paper').hidden = !p;
+  $('split').hidden = !p;
   $('hint').hidden = !!p;
   const detected = !p?.chosen && p?.link?.detected;
   $('p-label').textContent = p?.chosen ? 'Note' : detected ? 'Note for the paper on this page' : 'Note for the paper in this tab';
   $('p-unlink').textContent = p?.chosen ? 'Close' : 'Not this paper';
   $('p-unlink').title = p?.chosen ? 'Close this note' : "Stop showing this paper's note in this tab";
-  if (changed) $('p-editor').src = p ? editorUrl(p.id, p.info, 'panel', 'none') : 'about:blank';
+  if (changed) $('p-editor').src = p ? editorUrl(p.id, p.info, 'panel', p.focus || 'none') : 'about:blank';
   renderMatch(detected ? p.link : null);
   renderList();
 }
@@ -287,32 +288,57 @@ async function updateDetectBox() {
   $('detect').checked = settings.detect !== false && (await Finder.hasAccess());
 }
 
-// Open a note from the list in the panel's editor, whatever page the tab is on.
+// Open a note from the tree in the panel's editor, whatever page the tab is on.
 function chooseNote(n) {
-  const { _bodyText, text, body, ...info } = n;
+  const { _bodyText, text, textHtml, body, bodyWords, collapsed, created, updated, ...info } = n;
   chosen = { id: n.id, info, chosen: true };
   showPaper(chosen);
-  $('paper').scrollIntoView({ block: 'start' });
 }
 
-// Drag to resize the editor.
-$('p-resize').addEventListener('pointerdown', (e) => {
+// A saved paper without a note yet: open a new note for it, on its summary.
+// Its id is the paper's Scholar id, so the note also shows beside it on Scholar.
+function chooseItem(it) {
+  const origin = scholarOrigin();
+  const info = {
+    title: it.title, authors: it.authors, cluster: it.cluster || '',
+    scholarUrl: it.cluster ? `${origin}/scholar?cluster=${it.cluster}`
+      : `${origin}/scholar?q=${encodeURIComponent('"' + it.title + '"')}`,
+  };
+  chosen = { id: it.did, info, chosen: true, focus: 'summary' };
+  showPaper(chosen);
+}
+
+// Drag the divider to share the panel's height between the tree and the editor.
+const PANE_KEY = 'marginalia.editorHeight';
+if (localStorage.getItem(PANE_KEY)) $('paper').style.height = localStorage.getItem(PANE_KEY);
+$('split').addEventListener('pointerdown', (e) => {
+  const paper = $('paper');
   const frame = $('p-editor');
   const startY = e.clientY;
-  const startH = frame.offsetHeight;
-  $('p-resize').setPointerCapture(e.pointerId);
+  const startH = paper.offsetHeight;
+  $('split').setPointerCapture(e.pointerId);
   frame.style.pointerEvents = 'none';
-  const move = (ev) => { frame.style.height = Math.max(260, startH + ev.clientY - startY) + 'px'; };
+  const move = (ev) => {
+    const h = Math.min(window.innerHeight - 150, Math.max(120, startH - (ev.clientY - startY)));
+    paper.style.height = h + 'px';
+  };
   const up = () => {
     frame.style.pointerEvents = '';
-    $('p-resize').removeEventListener('pointermove', move);
-    $('p-resize').removeEventListener('pointerup', up);
+    localStorage.setItem(PANE_KEY, paper.style.height);
+    $('split').removeEventListener('pointermove', move);
+    $('split').removeEventListener('pointerup', up);
   };
-  $('p-resize').addEventListener('pointermove', move);
-  $('p-resize').addEventListener('pointerup', up);
+  $('split').addEventListener('pointermove', move);
+  $('split').addEventListener('pointerup', up);
 });
 
-// ---------- All notes ----------
+$('more-btn').addEventListener('click', () => {
+  const open = $('more').hidden;
+  $('more').hidden = !open;
+  $('more-btn').setAttribute('aria-expanded', open);
+});
+
+// ---------- Papers ----------
 
 const plain = (html) => new DOMParser().parseFromString(html || '', 'text/html').body.textContent || '';
 const hasContent = (n) => !!(n && (n.text?.trim() || n.body));
@@ -324,6 +350,9 @@ async function loadNotes() {
     .map(([, v]) => ({ ...v, _bodyText: plain(v.body) }))
     .sort((a, b) => (b.updated || 0) - (a.updated || 0));
   library = { labels: {}, items: {}, ...(all[LIB_KEY] || {}) };
+  trees = {};
+  for (const [k, v] of Object.entries(all)) if (k.startsWith(F.KEY)) trees[k.slice(F.KEY.length)] = F.normalize(v);
+  openKeys = new Set(all[OPEN_KEY] || []);
   settings = { visible: true, autoPanel: true, detect: true, ...(all[SETTINGS_KEY] || {}) };
   $('visible').checked = settings.visible !== false;
   $('autoPanel').checked = settings.autoPanel !== false;
@@ -331,17 +360,21 @@ async function loadNotes() {
   renderList();
 }
 
-// ---------- Grouping by Google Scholar "My library" label ----------
+// ---------- The tree: Google Scholar labels, and your folders inside them ----------
 // content.js records, from Scholar's pages, which papers are saved and under
-// which labels (local key `library`). Groups start collapsed.
+// which labels (local key `library`). Each label shows all its papers; folders
+// (folders.js) sort them further. Other groups (no label, not saved) are plain lists.
 
+const F = MarginaliaFolders;
 const LIB_KEY = 'library';
+const OPEN_KEY = 'treeOpen';  // which labels and folders are expanded
 let library = { labels: {}, items: {} };
-const groupOpen = new Map();   // group key -> open?, as toggled by the user
-const searchOpen = new Map();  // the same while searching (groups start open then)
+let trees = {};               // labelId -> folder tree
+let openKeys = new Set();
 
 const normTitle = (t) => (t || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '');
 const noteCluster = (n) => n.cluster || (n.scholarUrl || '').match(/[?&]cluster=(\d+)/)?.[1] || '';
+const treeOf = (label) => trees[label] || F.empty();
 
 // Find a note's paper in the library: by Scholar id, then cluster id, then exact title.
 function libraryLookup() {
@@ -358,138 +391,425 @@ function libraryLookup() {
     (normTitle(n.title).length >= 20 && byTitle.get(normTitle(n.title))) || null;
 }
 
-function groupNotes(list) {
+// Groups to show: { key, name, label?, order, papers: [{ did, it, note }] }.
+function buildGroups() {
   const find = libraryLookup();
   const names = library.labels || {};
+  const noteOf = new Map();  // did -> note
   const groups = new Map();
-  const add = (key, name, order, n) => {
-    if (!groups.has(key)) groups.set(key, { key, name, order, notes: [] });
-    groups.get(key).notes.push(n);
+  const group = (key, name, order, label) => {
+    if (!groups.has(key)) groups.set(key, { key, name, order, label, papers: [] });
+    return groups.get(key);
   };
-  for (const n of list) {
+  for (const n of notes) {
     const it = find(n);
-    if (it?.saved) {
-      const labels = (it.labels || []).filter((l) => l === '6' || names[l]);
-      if (!labels.length) add('nolabel', 'In My library · no label', 2, n);
-      for (const l of labels) {
-        if (l === '6') add('l6', names['6'] || 'Reading list', 1, n);
-        else add('l' + l, names[l], 0, n);
-      }
-    } else if (it || library.fullSyncAt) {
-      add('unsaved', 'Not in My library', 3, n);
-    } else {
-      add('unknown', 'Not checked yet', 4, n);
+    if (it?.saved) { if (!noteOf.has(it.did)) noteOf.set(it.did, n); }
+    else if (it || library.fullSyncAt) group('unsaved', 'Not in My library', 3).papers.push({ note: n });
+    else group('unknown', 'Not checked yet', 4).papers.push({ note: n });
+  }
+  for (const it of Object.values(library.items || {})) {
+    if (!it.saved) continue;
+    const p = { did: it.did, it, note: noteOf.get(it.did) || null };
+    const labels = (it.labels || []).filter((l) => l === '6' || names[l]);
+    if (!labels.length) group('nolabel', 'In My library · no label', 2).papers.push(p);
+    for (const l of labels) {
+      if (l === '6') group('L6', names['6'] || 'Reading list', 1, '6').papers.push(p);
+      else group('L' + l, names[l], 0, l).papers.push(p);
     }
   }
+  const byTitle = (a, b) => titleOf(a).localeCompare(titleOf(b));
+  for (const g of groups.values()) g.papers.sort(byTitle);
   return [...groups.values()].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
 }
 
+const titleOf = (p) => p.note?.title || p.it?.title || 'Untitled';
+const isCurrent = (p) => !!editing && (p.note ? p.note.id === editing.id : p.did === editing.id);
+const matches = (p, q) => [titleOf(p), p.note?.authors || p.it?.authors, p.note?.text, p.note?._bodyText]
+  .some((s) => s?.toLowerCase().includes(q));
+
+let renaming = null;     // { label, fid } while a folder name is being edited
+let renderPending = false;
+
 function renderList() {
+  if (renaming) { renderPending = true; return; }
   const q = $('search').value.trim().toLowerCase();
-  const shown = q
-    ? notes.filter((n) => [n.title, n.authors, n.text, n._bodyText].some((s) => s?.toLowerCase().includes(q)))
-    : notes;
-
   const list = $('list');
+  const scroll = $('tree-wrap').scrollTop;
   list.replaceChildren();
-  const state = q ? searchOpen : groupOpen;
-  for (const g of groupNotes(shown)) {
-    const open = state.get(g.key) ?? !!q;
-    const li = document.createElement('li');
-    li.className = 'group';
-    li.dataset.group = g.key;
+  let total = 0, shown = 0, anyFolders = false, anyLabels = false;
 
-    const head = document.createElement('button');
-    head.type = 'button';
-    head.className = 'g-head';
-    head.setAttribute('aria-expanded', open);
-    if (g.notes.some((n) => n.id === editing?.id)) head.classList.add('has-current');
-    const arrow = document.createElement('span');
-    arrow.className = 'g-arrow';
-    arrow.textContent = open ? '▾' : '▸';
-    const name = document.createElement('span');
-    name.className = 'g-name';
-    name.textContent = g.name;
-    const count = document.createElement('span');
-    count.className = 'g-count';
-    count.textContent = g.notes.length;
-    head.append(arrow, name, count);
-    head.addEventListener('click', () => { state.set(g.key, !open); renderList(); });
+  for (const g of buildGroups()) {
+    total += g.papers.length;
+    const vis = q ? g.papers.filter((p) => matches(p, q)) : g.papers;
+    if (q && !vis.length) continue;
+    shown += vis.length;
+    const key = 'G:' + g.key;
+    const open = !!q || openKeys.has(key);
+    const head = rowEl({
+      kind: g.label ? 'label' : 'group', depth: 0, open, icon: g.label === '6' ? '📚' : g.label ? '🏷' : '•',
+      name: g.name, count: vis.length, cls: (g.label ? 'label' : 'label plain') + (vis.some(isCurrent) ? ' has-current' : ''),
+      data: { label: g.label || '', toggle: key },
+      action: g.label ? { text: '＋📁', title: 'New folder', fn: () => newFolder(g.label, '') } : null,
+    });
+    list.append(head);
+    if (!open) continue;
 
-    const ul = document.createElement('ul');
-    ul.className = 'g-list';
-    ul.hidden = !open;
-    if (g.key === 'unknown') {
-      const hint = document.createElement('li');
-      hint.className = 'g-hint';
-      hint.textContent = 'Open ☆ My library on Google Scholar once so Marginalia can read which papers you saved and their labels.';
-      ul.append(hint);
+    if (!g.label) {
+      if (g.key === 'unknown') list.append(rowEl({ kind: 'hint', depth: 1, cls: 'hint',
+        name: 'Open ☆ My library on Google Scholar once so Marginalia can read which papers you saved and their labels.' }));
+      for (const p of vis) list.append(paperEl(p, { depth: 1 }));
+      continue;
     }
-    for (const n of g.notes) ul.append(noteItem(n));
-    li.append(head, ul);
-    list.append(li);
+    anyLabels = true;
+    const tree = treeOf(g.label);
+    if (Object.keys(tree.names).length) anyFolders = true;
+    const inLabel = new Map(g.papers.map((p) => [p.did, p]));
+    const visible = q ? new Set(vis.map((p) => p.did)) : null;
+    renderContainer(list, g.label, tree, '', 1, inLabel, visible, !!q);
   }
 
-  $('empty').hidden = notes.length > 0;
-  $('count').textContent = notes.length
-    ? `${shown.length === notes.length ? '' : shown.length + ' of '}${notes.length} note${notes.length === 1 ? '' : 's'}`
-    : '';
+  $('tree-wrap').scrollTop = scroll;
+  $('empty').hidden = total > 0;
+  $('tree-tip').hidden = !anyLabels || anyFolders;
+  $('count').textContent = notes.length ? `${notes.length} note${notes.length === 1 ? '' : 's'}` : '';
 }
 
-function noteItem(n) {
-  const li = document.createElement('li');
-  li.className = 'note' + (n.id === editing?.id ? ' current' : '');
+// Papers (distinct, shown) inside folder fid, at any depth.
+function papersIn(tree, fid, inLabel, visible, out = new Set(), seen = new Set()) {
+  if (seen.has(fid)) return out;
+  seen.add(fid);
+  for (const e of tree.kids[fid] || []) {
+    const id = e.slice(2);
+    if (e.startsWith('f:')) papersIn(tree, id, inLabel, visible, out, seen);
+    else if (inLabel.has(id) && (!visible || visible.has(id))) out.add(id);
+  }
+  return out;
+}
 
-  const a = document.createElement('a');
-  a.className = 'n-title';
-  a.textContent = n.title;
-  a.href = scholarLink(n);
-  a.target = '_blank';
-  a.title = 'Open in Google Scholar';
-
-  const meta = document.createElement('div');
-  meta.className = 'n-meta';
-  const date = n.updated ? new Date(n.updated).toLocaleDateString() : '';
-  meta.textContent = [n.authors, date].filter(Boolean).join(' · ');
-
-  const text = document.createElement('div');
-  text.className = 'n-text';
-  text.textContent = n.text?.trim() || n._bodyText.slice(0, 300);
-
-  const foot = document.createElement('div');
-  foot.className = 'n-foot';
-  const words = n.bodyWords || 0;
-  const full = document.createElement('span');
-  const sketches = (n.body?.match(/data-sketch=/g) || []).length;
-  full.textContent = n.body ? `📄 ${words} word${words === 1 ? '' : 's'}` + (sketches ? ` · ${sketches} ✏` : '') : '';
-  const open = document.createElement('button');
-  open.className = 'n-open';
-  open.textContent = 'Edit ✎';
-  open.title = 'Edit this note here in the panel';
-  foot.append(full, open);
-
-  // Clicking the note (anywhere but its title link or delete) opens it in the panel.
-  li.title = 'Click to edit this note here';
-  li.addEventListener('click', (e) => {
-    if (e.target.closest('a, .n-del')) return;
-    chooseNote(n);
-  });
-
-  const del = document.createElement('button');
-  del.className = 'n-del';
-  del.title = 'Delete note';
-  del.textContent = '×';
-  del.addEventListener('click', async () => {
-    if (confirm(`Delete note for "${n.title}", including its full notes?`)) {
-      await local.remove(PREFIX + n.id);
+function renderContainer(list, label, tree, cid, depth, inLabel, visible, searching) {
+  for (const e of tree.kids[cid] || []) {
+    const id = e.slice(2);
+    if (e.startsWith('f:')) {
+      const count = papersIn(tree, id, inLabel, visible).size;
+      if (searching && !count) continue;
+      const key = 'F:' + label + ':' + id;
+      const open = searching || openKeys.has(key);
+      list.append(rowEl({
+        kind: 'folder', depth, open, icon: open ? '📂' : '📁', name: tree.names[id] || 'Folder', count, cls: 'folder',
+        data: { label, fid: id, entry: e, container: cid, toggle: key }, draggable: true,
+        action: { text: '⋯', title: 'Folder options', fn: (ev) => folderMenu(label, id, ev) },
+      }));
+      if (open) renderContainer(list, label, tree, id, depth + 1, inLabel, visible, searching);
+    } else {
+      const p = inLabel.get(id);
+      if (!p || (visible && !visible.has(id))) continue;
+      list.append(paperEl(p, { depth, label, container: cid, tree }));
     }
-  });
+  }
+  if (cid !== '') return;
+  // Loose: papers of the label in no folder (and not placed at the top level either).
+  const placed = new Set();
+  for (const l of Object.values(tree.kids)) for (const e of l) if (e.startsWith('p:')) placed.add(e.slice(2));
+  for (const p of inLabel.values()) {
+    if (placed.has(p.did) || (visible && !visible.has(p.did))) continue;
+    list.append(paperEl(p, { depth, label, container: null, tree }));
+  }
+}
 
-  li.append(a, meta, text, foot, del);
+function rowEl({ kind, depth, open, icon, name, count, cls, data = {}, draggable, action }) {
+  const li = document.createElement('li');
+  li.className = 'row ' + (cls || '');
+  li.style.setProperty('--depth', depth);
+  li.dataset.kind = kind;
+  for (const [k, v] of Object.entries(data)) if (v != null) li.dataset[k] = v;
+  if (kind === 'hint') { li.textContent = name; return li; }
+  li.setAttribute('role', 'treeitem');
+  if (open != null) li.setAttribute('aria-expanded', open);
+  if (draggable) li.draggable = true;
+  const tw = Object.assign(document.createElement('span'), { className: 'tw', textContent: open == null ? '' : open ? '▾' : '▸' });
+  const ic = Object.assign(document.createElement('span'), { className: 'ic', textContent: icon || '' });
+  const nm = Object.assign(document.createElement('span'), { className: 'nm', textContent: name, title: name });
+  li.append(tw, ic, nm);
+  if (count != null) li.append(Object.assign(document.createElement('span'), { className: 'ct', textContent: count }));
+  if (action) {
+    const b = Object.assign(document.createElement('button'), { type: 'button', className: 'act', textContent: action.text, title: action.title });
+    b.addEventListener('click', (ev) => { ev.stopPropagation(); action.fn(ev); });
+    li.append(b);
+  }
   return li;
 }
 
-$('search').addEventListener('input', () => { searchOpen.clear(); renderList(); });
+function paperEl(p, { depth, label, container, tree }) {
+  const li = document.createElement('li');
+  li.className = 'row paper' + (p.note ? '' : ' nonote') + (isCurrent(p) ? ' current' : '');
+  li.style.setProperty('--depth', depth);
+  li.dataset.kind = 'paper';
+  li.setAttribute('role', 'treeitem');
+  if (label) {
+    li.dataset.label = label;
+    li.dataset.did = p.did;
+    li.dataset.container = container ?? 'none';
+    li.dataset.entry = 'p:' + p.did;
+    li.draggable = true;
+  }
+  const tw = Object.assign(document.createElement('span'), { className: 'tw' });
+  const ic = Object.assign(document.createElement('span'), { className: 'ic', textContent: '📄' });
+  const txt = Object.assign(document.createElement('span'), { className: 'txt' });
+  const title = titleOf(p);
+  txt.append(Object.assign(document.createElement('span'), { className: 'nm', textContent: title }));
+  const summary = p.note?.text?.trim().split('\n')[0] || '';
+  const sub = Object.assign(document.createElement('span'), { className: 'sub', textContent: summary || p.note?.authors || p.it?.authors || '' });
+  txt.append(sub);
+  li.append(tw, ic, txt);
+  li.title = title + (p.note ? '\nClick to open its note' : '\nNo note yet: click to write one');
+
+  if (label && tree) {
+    const places = F.placesOf(tree, p.did);
+    if (places.length > 1) {
+      const others = places.filter((c) => c !== container)
+        .map((c) => (c ? F.chain(tree, c).map((f) => tree.names[f]).join(' › ') : 'top level'));
+      li.append(Object.assign(document.createElement('span'), {
+        className: 'dup', textContent: '⧉' + places.length, title: 'Also in: ' + others.join('; '),
+      }));
+    }
+  }
+  li.append(Object.assign(document.createElement('span'), { className: 'st', textContent: p.note ? '✎' : '＋' }));
+  const more = Object.assign(document.createElement('button'), { type: 'button', className: 'act', textContent: '⋯', title: 'Paper options' });
+  more.addEventListener('click', (ev) => { ev.stopPropagation(); paperMenu(p, label, container, ev); });
+  li.append(more);
+  li.addEventListener('click', () => openPaper(p));
+  li._menu = (ev) => paperMenu(p, label, container, ev);
+  return li;
+}
+
+const openPaper = (p) => (p.note ? chooseNote(p.note) : chooseItem(p.it));
+
+// Expand / collapse
+$('list').addEventListener('click', (e) => {
+  const row = e.target.closest('.row[data-toggle]');
+  if (!row || e.target.closest('.act')) return;
+  if ($('search').value.trim()) return; // everything is open while searching
+  const k = row.dataset.toggle;
+  if (openKeys.has(k)) openKeys.delete(k); else openKeys.add(k);
+  local.set({ [OPEN_KEY]: [...openKeys] });
+  renderList();
+});
+
+$('search').addEventListener('input', () => renderList());
+
+// ---------- Changing folders ----------
+
+async function saveTree(label, tree) {
+  tree.updated = Date.now();
+  trees[label] = tree;
+  renderList();
+  await local.set({ [F.KEY + label]: tree });
+}
+
+const editTree = (label, fn) => {
+  const tree = F.normalize(treeOf(label));
+  if (fn(tree) === false) return;
+  return saveTree(label, tree);
+};
+
+function openKey(label, cid) {
+  const k = cid ? 'F:' + label + ':' + cid : 'G:L' + label;
+  if (!openKeys.has(k)) { openKeys.add(k); local.set({ [OPEN_KEY]: [...openKeys] }); }
+}
+
+async function newFolder(label, parent) {
+  let fid;
+  openKey(label, '');
+  if (parent) openKey(label, parent);
+  $('search').value = '';
+  await editTree(label, (t) => { fid = F.addFolder(t, parent, 'New folder'); });
+  startRename(label, fid);
+}
+
+function startRename(label, fid) {
+  const row = $('list').querySelector(`.row[data-kind="folder"][data-label="${CSS.escape(label)}"][data-fid="${CSS.escape(fid)}"]`);
+  if (!row) return;
+  const nm = row.querySelector('.nm');
+  const old = treeOf(label).names[fid] || '';
+  const input = Object.assign(document.createElement('input'), { className: 'rename', value: old });
+  nm.replaceWith(input);
+  row.draggable = false;
+  renaming = { label, fid };
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = (keep) => {
+    if (done) return;
+    done = true;
+    renaming = null;
+    const name = input.value.replace(/\s+/g, ' ').trim();
+    if (keep && name && name !== old) editTree(label, (t) => { t.names[fid] = name; });
+    else renderList();
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+  });
+  input.addEventListener('blur', () => finish(true));
+  input.addEventListener('click', (e) => e.stopPropagation());
+}
+
+// ---------- Menus ----------
+
+function showMenu(ev, items) {
+  const m = $('menu');
+  m.replaceChildren();
+  for (const it of items) {
+    if (it === '-') { m.append(document.createElement('hr')); continue; }
+    if (it.note) { m.append(Object.assign(document.createElement('div'), { className: 'm-note', textContent: it.note })); continue; }
+    const b = Object.assign(document.createElement('button'), { type: 'button', textContent: it.text, className: it.danger ? 'danger' : '' });
+    b.addEventListener('click', () => { hideMenu(); it.fn(); });
+    m.append(b);
+  }
+  m.hidden = false;
+  const x = Math.min(ev.clientX, window.innerWidth - m.offsetWidth - 4);
+  const y = ev.clientY + m.offsetHeight > window.innerHeight ? Math.max(4, ev.clientY - m.offsetHeight) : ev.clientY;
+  m.style.left = Math.max(4, x) + 'px';
+  m.style.top = y + 'px';
+}
+const hideMenu = () => { $('menu').hidden = true; };
+document.addEventListener('mousedown', (e) => { if (!e.target.closest('#menu')) hideMenu(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideMenu(); });
+window.addEventListener('blur', hideMenu);
+$('tree-wrap').addEventListener('scroll', hideMenu);
+
+function labelMenu(label, ev) {
+  showMenu(ev, [{ text: '📁 New folder', fn: () => newFolder(label, '') }]);
+}
+
+function folderMenu(label, fid, ev) {
+  showMenu(ev, [
+    { text: '📁 New folder inside', fn: () => newFolder(label, fid) },
+    { text: '✏️ Rename', fn: () => startRename(label, fid) },
+    '-',
+    { text: '🗑 Delete folder', danger: true, fn: () => editTree(label, (t) => F.deleteFolder(t, fid)) },
+    { note: 'What’s inside moves up a level. Papers and notes are kept.' },
+  ]);
+}
+
+function paperMenu(p, label, container, ev) {
+  const items = [
+    { text: p.note ? '✎ Open note' : '＋ Write a note', fn: () => openPaper(p) },
+    { text: '↗ Open on Google Scholar', fn: () => window.open(scholarLink(p.note || { ...p.it, scholarUrl: scholarOrigin() }), '_blank') },
+  ];
+  if (label && container != null) {
+    const where = container ? '“' + (treeOf(label).names[container] || 'folder') + '”' : 'the top level';
+    items.push('-', { text: '⤴ Remove from ' + where, fn: () => editTree(label, (t) => F.removePaper(t, p.did, container)) });
+  }
+  if (p.note) {
+    items.push('-', {
+      text: '🗑 Delete note…', danger: true,
+      fn: async () => { if (confirm(`Delete the note for "${p.note.title}", including its full notes?`)) await local.remove(PREFIX + p.note.id); },
+    });
+  }
+  showMenu(ev, items);
+}
+
+$('list').addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('.row');
+  if (!row || row.querySelector('.rename')) return;
+  const d = row.dataset;
+  if (d.kind === 'label' && d.label) { e.preventDefault(); labelMenu(d.label, e); }
+  else if (d.kind === 'folder') { e.preventDefault(); folderMenu(d.label, d.fid, e); }
+  else if (d.kind === 'paper' && row._menu) { e.preventDefault(); row._menu(e); }
+});
+
+// ---------- Drag and drop ----------
+// Drag papers and folders within a label. Dropping on a folder puts it inside;
+// near a row's top or bottom edge, before or after it. Ctrl keeps a paper where
+// it was too (a paper can be in several folders); folders always move.
+
+let drag = null;   // { label, entry, from }
+let hover = { el: null, since: 0 };
+
+$('list').addEventListener('dragstart', (e) => {
+  const row = e.target.closest?.('.row[draggable="true"]');
+  if (!row) return;
+  const d = row.dataset;
+  drag = { label: d.label, entry: d.entry, from: d.container === 'none' ? null : d.container };
+  e.dataTransfer.effectAllowed = 'copyMove';
+  e.dataTransfer.setData('text/plain', row.querySelector('.nm')?.textContent || '');
+  row.classList.add('dragging');
+  hideMenu();
+});
+
+$('list').addEventListener('dragend', () => {
+  drag = null;
+  clearDrop();
+  $('list').querySelectorAll('.dragging').forEach((r) => r.classList.remove('dragging'));
+});
+
+function clearDrop() {
+  $('list').querySelectorAll('.drop-into, .drop-before, .drop-after').forEach((r) => r.classList.remove('drop-into', 'drop-before', 'drop-after'));
+}
+
+// Where a drop on `row` at this pointer position would put the dragged item.
+function dropTarget(row, e) {
+  if (!drag || !row || row.dataset.label !== drag.label) return null;
+  const d = row.dataset;
+  const tree = treeOf(drag.label);
+  const draggedFolder = drag.entry.startsWith('f:') ? drag.entry.slice(2) : null;
+  const r = row.getBoundingClientRect();
+  const y = (e.clientY - r.top) / r.height;
+  const after = (c, entry) => {
+    const l = tree.kids[c] || [];
+    return l[l.indexOf(entry) + 1] ?? null;
+  };
+  let t;
+  if (d.kind === 'label') t = { to: '', before: null, el: row, cls: 'drop-into' };
+  else if (d.kind === 'folder') {
+    if (y > 0.25 && y < 0.75) t = { to: d.fid, before: null, el: row, cls: 'drop-into' };
+    else t = { to: d.container, before: y <= 0.25 ? d.entry : after(d.container, d.entry), el: row, cls: y <= 0.25 ? 'drop-before' : 'drop-after' };
+  } else if (d.kind === 'paper') {
+    if (d.container === 'none') {
+      const head = $('list').querySelector(`.row[data-kind="label"][data-label="${CSS.escape(d.label)}"]`);
+      t = { to: '', before: null, el: head, cls: 'drop-into' };
+    } else {
+      t = { to: d.container, before: y < 0.5 ? d.entry : after(d.container, d.entry), el: row, cls: y < 0.5 ? 'drop-before' : 'drop-after' };
+    }
+  }
+  if (!t) return null;
+  if (draggedFolder && t.to && F.within(tree, t.to, draggedFolder)) return null;
+  return t;
+}
+
+$('list').addEventListener('dragover', (e) => {
+  const row = e.target.closest?.('.row');
+  const t = dropTarget(row, e);
+  clearDrop();
+  if (!t) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = e.ctrlKey && drag.entry.startsWith('p:') ? 'copy' : 'move';
+  t.el?.classList.add(t.cls);
+  // Hovering on a closed folder opens it.
+  if (row !== hover.el) hover = { el: row, since: Date.now() };
+  else if (t.cls === 'drop-into' && row.dataset.kind === 'folder' && row.getAttribute('aria-expanded') === 'false' &&
+    Date.now() - hover.since > 700) {
+    hover.since = Infinity;
+    openKey(row.dataset.label, row.dataset.fid);
+    renderList();
+  }
+});
+
+$('list').addEventListener('dragleave', (e) => {
+  if (!$('list').contains(e.relatedTarget)) clearDrop();
+});
+
+$('list').addEventListener('drop', (e) => {
+  const t = dropTarget(e.target.closest?.('.row'), e);
+  clearDrop();
+  if (!t) return;
+  e.preventDefault();
+  const { label, entry, from } = drag;
+  const copy = e.ctrlKey && entry.startsWith('p:');
+  if (t.to) openKey(label, t.to);
+  editTree(label, (tree) => F.place(tree, entry, from, t.to, t.before, copy));
+});
 
 function saveSettings() {
   settings.visible = $('visible').checked;
@@ -509,7 +829,7 @@ $('detect').addEventListener('change', async () => {
 $('export').addEventListener('click', async () => {
   // Sketches are part of each note's body, so the notes are the whole backup.
   const out = notes.map(({ _bodyText, images, ...n }) => n);
-  const blob = new Blob([JSON.stringify({ version: 3, notes: out }, null, 2)], { type: 'application/json' });
+  const blob = new Blob([JSON.stringify({ version: 4, notes: out, folders: trees }, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = `marginalia-${new Date().toISOString().slice(0, 10)}.json`;
@@ -534,6 +854,14 @@ $('file').addEventListener('change', async (e) => {
         (n.textHtml != null && typeof n.textHtml !== 'string')) continue;
       const cur = existing[PREFIX + n.id];
       if (!cur || (n.updated || 0) > (cur.updated || 0)) { updates[PREFIX + n.id] = n; count++; }
+    }
+    // Folders: per label, the newer tree wins.
+    if (data.folders && typeof data.folders === 'object' && !Array.isArray(data.folders)) {
+      for (const [label, t] of Object.entries(data.folders)) {
+        if (!/^\d+$/.test(label) || !t || typeof t !== 'object') continue;
+        const cur = existing[F.KEY + label];
+        if (!cur || (t.updated || 0) > (cur.updated || 0)) updates[F.KEY + label] = F.normalize(t);
+      }
     }
     // (Images in older backups are skipped: they're no longer supported.)
     await local.set(updates);
@@ -570,6 +898,7 @@ async function renderSync() {
   } else {
     el.textContent = `☁ Chrome sync · ${kb(used)} KB of ${kb(quota)} KB used`;
   }
+  $('more-btn').classList.toggle('warn', el.className === 'warn');
   el.title = 'Notes sync through your Chrome profile when Chrome sync is on ' +
     '(Settings → You and Google → Sync → Extensions).';
 }
@@ -616,9 +945,16 @@ chrome.storage.onChanged.addListener((changes, area) => {
     refreshTab();
   }
   if (Object.keys(changes).some((k) => k.startsWith(PREFIX) || k === SETTINGS_KEY)) loadNotes();
-  else if (LIB_KEY in changes) {
-    library = { labels: {}, items: {}, ...(changes[LIB_KEY].newValue || {}) };
-    renderList();
+  else {
+    let tree = false;
+    for (const [k, { newValue }] of Object.entries(changes)) {
+      if (!k.startsWith(F.KEY)) continue;
+      const label = k.slice(F.KEY.length);
+      if (newValue) trees[label] = F.normalize(newValue); else delete trees[label];
+      tree = true;
+    }
+    if (LIB_KEY in changes) library = { labels: {}, items: {}, ...(changes[LIB_KEY].newValue || {}) };
+    if (tree || LIB_KEY in changes) renderList();
   }
   if ('syncStatus' in changes) renderSync();
   // (The embedded editor watches its own note for changes.)

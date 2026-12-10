@@ -47,6 +47,7 @@
         "https://scholar.google.se/*"
       ],
       "js": [
+        "folders.js",
         "content.js"
       ],
       "css": [

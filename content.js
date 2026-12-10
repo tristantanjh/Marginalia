@@ -15,6 +15,9 @@
   const settings = { visible: true };
   const notes = new Map();         // id -> note object
   const cards = new Map();         // id -> card element
+  const Folders = self.MarginaliaFolders;
+  const trees = {};                // labelId -> folder tree (folders.js)
+  let lib = null;                  // My library, as recorded below (key `library`)
 
   const layer = document.createElement('div');
   layer.id = 'gsn-layer';
@@ -154,6 +157,7 @@
         <button type="button" class="gsn-btn gsn-del" title="Delete note">&times;</button>
       </div>
       <div class="gsn-body" title="Click to open the full note">
+        <div class="gsn-path"></div>
         <div class="gsn-summary"></div>
         <div class="gsn-foot"><span class="gsn-full"></span><span class="gsn-date"></span></div>
       </div>`;
@@ -193,6 +197,7 @@
     if (!n.text?.trim()) summary.textContent = 'No summary yet: click to add one.';
     else if (rich) summary.replaceChildren(rich);
     else summary.textContent = n.text.trim();
+    renderPath(card, n);
     const words = n.bodyWords || 0;
     const sketches = (n.body?.match(/data-sketch=/g) || []).length;
     card.querySelector('.gsn-full').textContent = n.body
@@ -223,6 +228,27 @@
       }
     })(doc.body, out);
     return out;
+  }
+
+  // Which of your Marginalia folders (inside Scholar labels) the paper is in.
+  function renderPath(card, n) {
+    const el = card.querySelector('.gsn-path');
+    const items = Object.values(lib?.items || {});
+    const t = normTitle(n.title);
+    const it = items.find((i) => i.saved && (i.did === n.id || i.lid === n.id)) ||
+      items.find((i) => i.saved && noteCluster(n) && i.cluster === noteCluster(n)) ||
+      (t.length >= 20 && items.find((i) => i.saved && normTitle(i.title) === t));
+    const paths = it ? Folders.pathsOf(trees, lib.labels || {}, it.did, it.labels || []) : [];
+    el.replaceChildren();
+    el.hidden = !paths.length;
+    for (const p of paths.slice(0, 2)) {
+      el.appendChild(Object.assign(document.createElement('div'), { textContent: '📁 ' + p, title: p }));
+    }
+    if (paths.length > 2) {
+      el.appendChild(Object.assign(document.createElement('div'), {
+        className: 'gsn-path-more', textContent: `+${paths.length - 2} more`, title: paths.slice(2).join('\n'),
+      }));
+    }
   }
 
   function removeCard(id) {
@@ -741,6 +767,14 @@
         applyVisibility();
         continue;
       }
+      if (key === LIB_KEY || key.startsWith(Folders.KEY)) {
+        if (key === LIB_KEY) lib = newValue || null;
+        else if (newValue) trees[key.slice(Folders.KEY.length)] = newValue;
+        else delete trees[key.slice(Folders.KEY.length)];
+        for (const id of cards.keys()) renderCard(id);
+        requestLayout();
+        continue;
+      }
       if (!key.startsWith(PREFIX)) continue;
       const id = key.slice(PREFIX.length);
 
@@ -763,7 +797,9 @@
     if (all[SETTINGS_KEY]) Object.assign(settings, all[SETTINGS_KEY]);
     for (const [k, v] of Object.entries(all)) {
       if (k.startsWith(PREFIX) && v) notes.set(k.slice(PREFIX.length), v);
+      else if (k.startsWith(Folders.KEY) && v) trees[k.slice(Folders.KEY.length)] = v;
     }
+    lib = all[LIB_KEY] || null;
     document.body.appendChild(layer);
     applyVisibility();
     scan();

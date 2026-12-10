@@ -99,7 +99,6 @@
 .gsn-summary i { font-style: italic; }
 .gsn-summary u { text-decoration: underline; }
 
-
 .gsn-foot {
   display: flex;
   justify-content: space-between;
@@ -174,3 +173,14 @@
 
 .gsn-add:hover { text-decoration: underline; }
 .gsn-add.gsn-has { color: #8a6d00 !important; font-weight: bold; }
+
+/* Your Marginalia folders for this paper (inside Scholar labels) */
+.gsn-path {
+  padding: 6px 10px 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #8a6d00;
+}
+.gsn-path > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gsn-path .gsn-path-more { color: #b3a56b; }
+.gsn-path:not([hidden]) + .gsn-summary { padding-top: 4px; }

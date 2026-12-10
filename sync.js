@@ -213,7 +213,93 @@
     else await updateStatus([], {});
   }
 
-  const ready = reconcile().catch(async (err) => {
+  // ---------- folders (folders.js): one tree per Scholar label ----------
+  //   local  folders:<label>      the tree
+  //   sync   fh:<label>           { updated, c (chunk count), h (hash) }
+  //   sync   fc:<label>:<i>       the tree as JSON, in chunks under the 8 KB item limit
+  // Newer `updated` wins, per label.
+
+  const FLOCAL = 'folders:';
+  const FHEAD = 'fh:';
+  const FCHUNK = 'fc:';
+  const fdirty = new Set();
+  let fTimer = null;
+
+  function folderItems(label, tree) {
+    const s = JSON.stringify(tree);
+    const chunks = [];
+    for (let pos = 0; pos < s.length;) {
+      let len = Math.min(7000, s.length - pos);
+      const key = FCHUNK + label + ':' + chunks.length;
+      while (len > 1 && itemBytes(key, s.slice(pos, pos + len)) > ITEM_MAX) len = Math.floor(len * 0.8);
+      chunks.push(s.slice(pos, pos + len));
+      pos += len;
+    }
+    const items = { [FHEAD + label]: { updated: tree.updated || 0, c: chunks.length, h: hash(s) } };
+    chunks.forEach((c, i) => { items[FCHUNK + label + ':' + i] = c; });
+    return items;
+  }
+
+  // The tree in sync, null if none, 'partial' while chunks are still arriving.
+  function folderFrom(S, label) {
+    const head = S[FHEAD + label];
+    if (!head) return null;
+    let s = '';
+    for (let i = 0; i < head.c; i++) {
+      const c = S[FCHUNK + label + ':' + i];
+      if (typeof c !== 'string') return 'partial';
+      s += c;
+    }
+    if (hash(s) !== head.h) return 'partial';
+    try { return JSON.parse(s); } catch { return null; }
+  }
+
+  async function pushFolders() {
+    fTimer = null;
+    const labels = [...fdirty];
+    fdirty.clear();
+    if (!labels.length) return;
+    const [L, S] = await Promise.all([LOCAL.get(labels.map((l) => FLOCAL + l)), SYNC.get(null)]);
+    for (const label of labels) {
+      const tree = L[FLOCAL + label];
+      if (!tree || (S[FHEAD + label]?.updated || 0) >= (tree.updated || 0)) continue;
+      const items = folderItems(label, tree);
+      try {
+        await SYNC.set(items);
+        const old = S[FHEAD + label]?.c || 0;
+        const c = items[FHEAD + label].c;
+        if (old > c) await SYNC.remove(Array.from({ length: old - c }, (_, i) => FCHUNK + label + ':' + (c + i)));
+      } catch (err) {
+        if (reasonOf(err) === 'rate') { fdirty.add(label); scheduleFolders(RATE_RETRY); continue; }
+        log('Sync: could not sync folders of a label:', String(err?.message || err));
+      }
+    }
+  }
+
+  function scheduleFolders(ms = PUSH_DELAY) {
+    clearTimeout(fTimer);
+    fTimer = setTimeout(() => { pushing = pushing.then(pushFolders, pushFolders); }, ms);
+  }
+
+  async function reconcileFolders() {
+    const [L, S] = await Promise.all([LOCAL.get(null), SYNC.get(null)]);
+    const labels = new Set([
+      ...Object.keys(L).filter((k) => k.startsWith(FLOCAL)).map((k) => k.slice(FLOCAL.length)),
+      ...Object.keys(S).filter((k) => k.startsWith(FHEAD)).map((k) => k.slice(FHEAD.length)),
+    ]);
+    const toLocal = {};
+    for (const label of labels) {
+      const l = L[FLOCAL + label];
+      const s = folderFrom(S, label);
+      if (s === 'partial') continue;
+      if (s && newer(s, l)) toLocal[FLOCAL + label] = s;
+      else if (l && newer(l, s)) fdirty.add(label);
+    }
+    if (Object.keys(toLocal).length) await LOCAL.set(toLocal);
+    if (fdirty.size) scheduleFolders(0);
+  }
+
+  const ready = reconcileFolders().catch((err) => log('Sync error (folders):', String(err?.message || err))).then(() => reconcile()).catch(async (err) => {
     log('Sync error:', String(err?.message || err));
     await LOCAL.set({ syncStatus: { state: 'error', message: String(err?.message || err), unsynced: {} } });
   });
@@ -226,6 +312,10 @@
     if (area === 'local') {
       let retryUnsynced = false;
       for (const [k, { newValue }] of Object.entries(changes)) {
+        if (k.startsWith(FLOCAL)) {
+          if (newValue) { fdirty.add(k.slice(FLOCAL.length)); scheduleFolders(); }
+          continue;
+        }
         if (!k.startsWith(NOTE)) continue;
         const id = k.slice(NOTE.length);
         if (newValue) {
@@ -250,6 +340,25 @@
     }
 
     if (area === 'sync') {
+      const flabels = new Set();
+      for (const k of Object.keys(changes)) {
+        if (k.startsWith(FHEAD)) flabels.add(k.slice(FHEAD.length));
+        else if (k.startsWith(FCHUNK)) flabels.add(k.slice(FCHUNK.length, k.lastIndexOf(':')));
+      }
+      if (flabels.size) {
+        const S = await SYNC.get(null);
+        const toLocal = {};
+        for (const label of flabels) {
+          const s = folderFrom(S, label);
+          if (!s || s === 'partial') continue;
+          const cur = (await LOCAL.get(FLOCAL + label))[FLOCAL + label];
+          if (newer(s, cur)) toLocal[FLOCAL + label] = s;
+        }
+        if (Object.keys(toLocal).length) {
+          await LOCAL.set(toLocal);
+          log(`Sync: received folders for ${Object.keys(toLocal).length} label(s)`);
+        }
+      }
       const ids = new Set();
       const removed = new Set();
       for (const [k, { newValue }] of Object.entries(changes)) {

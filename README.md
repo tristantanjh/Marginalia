@@ -50,8 +50,14 @@ After you change any file, click the reload icon on the extension card, then ref
 
 **Side panel**: also lists all notes, with search, delete, export/import (JSON) and settings. Click a note in the list to edit it right there in the panel, on whatever page you're on (handy while reading other sources). **Close** puts the panel back to the current tab's paper; switching to a tab linked to another paper shows that paper instead. The editor's **⤢** still opens a note in its own tab.
 
-**Notes grouped by My library label**
-- In **All notes**, notes are grouped by the labels the paper has in your Google Scholar **My library** (for example "SMU", "Reading list"). A paper with two labels shows in both groups. Groups start collapsed: click a group to open it. While you search, the matching groups open.
+**Papers by My library label, with your own folders**
+- The side panel shows a tree, like a file explorer: your Google Scholar **My library** labels (for example "SMU", "Reading list") at the top, with every paper saved under each label inside, whether or not it has a note yet (✎ has a note, ＋ doesn't: click it to write one). A paper with two labels shows under both. Click a label or folder to open or close it.
+- **Folders:** right-click a label (or click **＋📁**) to add a folder, and right-click a folder (or click **⋯**) to add a folder inside it, rename it or delete it. Folders can be nested as deep as you like. Deleting a folder moves what's inside up a level; no papers or notes are lost.
+- **Sorting papers:** drag papers and folders to move them. Drop on a folder to put it inside (hovering on a closed folder opens it), or near a row's top or bottom edge to place it before or after. Hold **Ctrl** while dropping to also keep the paper where it was: a paper can sit in several folders, shown as **⧉2**, **⧉3**… (hover to see where else). Papers in no folder sit loose at the label's top level. To take a paper out of a folder, right-click it → **Remove from…**.
+- Folders live inside labels and only sort papers that already have that label. Marginalia never changes your Scholar library: to bring a paper into a project, save it with the label on Scholar and it appears in the tree. If a paper loses the label, it leaves the tree; if it gets it back, it returns to the same folders.
+- On Scholar, a note card shows the paper's folders above its summary, e.g. 📁 SGH@Home › Two-stage prediction › Observable after visit.
+- Folders sync across your computers through Chrome sync, and are included in **Export** / **Import** (under ⚙).
+- The note editor sits below the tree; drag the bar between them to resize. Search filters the tree and opens the folders that hold matches.
 - Saved papers without a label go under **In My library · no label**. Papers you haven't saved (or have unsaved) go under **Not in My library**.
 - Marginalia learns this from Scholar's pages: search results show whether a paper is saved, and My library pages show its labels. Open **☆ My library** on Scholar once. Marginalia then reads the rest of your library in the background, one page every 1.5 seconds, at most every 30 minutes, while a My library page is open. Until then, notes sit under **Not checked yet**.
 - Saving or unsaving a paper on a search page updates its group straight away. When you save a paper, Marginalia then looks it up in My library (a title search) to learn its labels, and looks again after each click in Scholar's Save dialog for the next few minutes, so labels you pick there show up too.
@@ -91,7 +97,8 @@ The private key behind the extension ID is kept **outside** this folder, at `..\
 | `content.js` / `content.css` | On Scholar: buttons, note cards, click tracking, reading My library labels |
 | `background.js` | Links the tab a paper opens in (and downloaded PDFs) to that paper |
 | `finder.js` / `pageinfo.js` | Side panel: recognises the paper on other pages (`pageinfo.js` is run in the page) and finds it on Scholar |
-| `sync.js` | Mirrors notes to Chrome sync (full notes in chunks) and merges changes from other computers |
+| `sync.js` | Mirrors notes and folders to Chrome sync (in chunks where needed) and merges changes from other computers |
 | `editor.html` / `.js` / `.css` | Full-note editor (summary + rich notes), used in the overlay, side panel and its own tab |
 | `lib/katex/` | KaTeX 0.16 maths renderer (MIT licence) |
-| `sidepanel.html` / `.js` / `.css` | Side panel: current paper's note, all notes, export/import, settings |
+| `sidepanel.html` / `.js` / `.css` | Side panel: the label and folder tree, current paper's note, export/import, settings |
+| `folders.js` | Folders inside labels: the stored tree and the moves on it (used by the side panel and the Scholar page) |
