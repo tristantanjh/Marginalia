@@ -73,7 +73,7 @@ Notes sync through your Chrome profile (`chrome.storage.sync`). For this to work
 
 Notes on sync:
 
-- **Limits:** Chrome sync holds about 100 KB in total across all notes. Full notes are split into chunks, so a single long note is fine, but heavy formatting fills the space faster. The summary of one note can be up to about 3,000 characters (it is stored both formatted and as plain text). Notes that don't fit stay on that computer, and the side panel says so.
+- **Limits:** Chrome sync holds about 100 KB in total, a fixed limit. Notes are compressed (gzip) before they go to sync, which fits roughly 3–5 times more than plain text; sketches compress less. Notes that don't fit stay on that computer (nothing is lost), and the side panel says so. Every computer needs this version of the extension to read compressed notes.
 - **Sketches sync** as part of their note, and count towards the 100 KB like text does.
 - **Update every computer:** an older copy of Marginalia doesn't know about sketches and drops them if you edit that note there.
 - **Timing:** changes upload a few seconds after you stop typing. If a note was edited on two computers, the most recent edit wins.

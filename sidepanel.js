@@ -891,7 +891,7 @@ async function renderSync() {
     const long = unsynced.filter(([, r]) => r === 'too-long').length;
     el.className = 'warn';
     el.textContent = `⚠ ${unsynced.length} note(s) not synced — ` +
-      (long ? `${long} with a summary too long to sync (max ~3,000 characters)` : '') +
+      (long ? `${long} too large to sync` : '') +
       (long && long < unsynced.length ? '; ' : '') +
       (long < unsynced.length ? 'Chrome sync storage is full' : '') +
       `. They're still saved on this computer.`;

@@ -3,9 +3,13 @@
 // panel read and write it). This mirrors notes to chrome.storage.sync so they
 // follow the user's Chrome profile to other computers, and applies changes coming back.
 //
-//   local  note:<id>     working copy of a note (summary `text` + rich `body`)
-//   sync   n:<id>        the note without its body, plus bc (chunk count) and bh (body hash)
-//   sync   b:<id>:<i>    the body, split into chunks that fit sync's 8 KB-per-item limit
+//   local  note:<id>     working copy of a note (summary `text`/`textHtml` + rich `body`)
+//   sync   n:<id>        the note without its text, plus z: 1, bc (chunk count) and bh (hash)
+//   sync   b:<id>:<i>    { text, textHtml, body } as JSON, gzipped and base64-encoded, split
+//                        into chunks that fit sync's 8 KB-per-item limit. Sync holds only
+//                        ~100 KB in all, so compressing fits about 3x more notes.
+//                        (Older format, no z: n:<id> held the summary, b: chunks the raw body.
+//                        Those are re-uploaded compressed on start.)
 //   local  syncMeta      { <id>: { u: updated, c: chunks } } — last version exchanged with sync.
 //                        Tells "deleted elsewhere" apart from "never synced yet".
 //   local  syncStatus    { unsynced: { <id>: 'too-long' | 'full' | 'error' }, lastSync, state }
@@ -41,40 +45,63 @@
     return (h >>> 0).toString(36) + ':' + s.length;
   }
 
+  // ---------- compression (gzip + base64) ----------
+
+  async function gzip(str) {
+    const stream = new Blob([str]).stream().pipeThrough(new CompressionStream('gzip'));
+    const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+
+  async function gunzip(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return new Response(stream).text();
+  }
+
   // ---------- note <-> sync items ----------
 
-  function toSyncItems(note) {
-    const { body = '', ...rest } = note;
+  async function toSyncItems(note) {
+    const { text = '', textHtml = '', body = '', ...rest } = note;
+    const data = await gzip(JSON.stringify({ text, textHtml, body }));
     const chunks = [];
-    let pos = 0;
-    while (pos < body.length) {
-      let len = Math.min(7000, body.length - pos);
+    for (let pos = 0; pos < data.length;) {
+      let len = Math.min(7800, data.length - pos);
       const key = SBODY + note.id + ':' + chunks.length;
-      while (len > 1 && itemBytes(key, body.slice(pos, pos + len)) > ITEM_MAX) len = Math.floor(len * 0.8);
-      const code = body.charCodeAt(pos + len - 1);
-      if (len > 1 && code >= 0xd800 && code <= 0xdbff) len--; // don't split an emoji
-      chunks.push(body.slice(pos, pos + len));
+      while (len > 1 && itemBytes(key, data.slice(pos, pos + len)) > ITEM_MAX) len = Math.floor(len * 0.8);
+      chunks.push(data.slice(pos, pos + len));
       pos += len;
     }
-    const items = { [SNOTE + note.id]: { ...rest, bc: chunks.length, bh: hash(body) } };
+    const items = { [SNOTE + note.id]: { ...rest, z: 1, bc: chunks.length, bh: hash(data) } };
     chunks.forEach((c, i) => { items[SBODY + note.id + ':' + i] = c; });
     return items;
   }
 
   // Rebuild a note from sync. Returns null if absent, 'partial' if chunks are still arriving.
-  function fromSync(S, id) {
+  async function fromSync(S, id) {
     const s = S[SNOTE + id];
     if (!s) return null;
-    const { bc, bh, ...rest } = s;
-    if (bc == null) return { ...rest, body: rest.body || '' }; // older format
-    let body = '';
+    const { bc, bh, z, ...rest } = s;
+    if (bc == null) return { ...rest, body: rest.body || '' }; // oldest format
+    let data = '';
     for (let i = 0; i < bc; i++) {
       const c = S[SBODY + id + ':' + i];
       if (typeof c !== 'string') return 'partial';
-      body += c;
+      data += c;
     }
-    if (hash(body) !== bh) return 'partial';
-    return { ...rest, body };
+    if (hash(data) !== bh) return 'partial';
+    if (!z) return { ...rest, body: data }; // uncompressed format
+    try {
+      const { text = '', textHtml = '', body = '' } = JSON.parse(await gunzip(data));
+      return { ...rest, text, ...(textHtml ? { textHtml } : {}), body };
+    } catch (err) {
+      log('Sync: could not read a note from sync:', String(err?.message || err));
+      return 'partial';
+    }
   }
 
   const metaOf = (id) => (typeof meta[id] === 'number' ? { u: meta[id], c: 0 } : meta[id]);
@@ -113,7 +140,7 @@
 
     const L = await LOCAL.get(ids.map((id) => NOTE + id));
     const perNote = {};
-    for (const id of ids) if (L[NOTE + id]) perNote[id] = toSyncItems(L[NOTE + id]);
+    for (const id of ids) if (L[NOTE + id]) perNote[id] = await toSyncItems(L[NOTE + id]);
     const all = Object.assign({}, ...Object.values(perNote));
     if (!Object.keys(all).length) return;
 
@@ -129,17 +156,29 @@
         return schedule(RATE_RETRY);
       }
       // Something didn't fit: save note by note, newest first, so as much as possible syncs.
+      // Each saved note's leftover chunks go at once, which may free room for the rest
+      // (e.g. when older notes are re-uploaded compressed): so retry what was full once.
       const order = Object.keys(perNote).sort((a, b) => (L[NOTE + b].updated || 0) - (L[NOTE + a].updated || 0));
-      for (const id of order) {
+      const trySet = async (id) => {
         try {
           await SYNC.set(perNote[id]);
           ok.push(id);
+          delete failed[id];
+          const c = perNote[id][SNOTE + id].bc;
+          const old = metaOf(id)?.c || 0;
+          if (old > c) await SYNC.remove(chunkKeys(id, c, old)).catch(() => {});
+          meta[id] = { u: L[NOTE + id].updated, c };
+          return true;
         } catch (e) {
           const r = reasonOf(e);
-          if (r === 'rate') { dirty.add(id); schedule(RATE_RETRY); continue; }
+          if (r === 'rate') { dirty.add(id); schedule(RATE_RETRY); return false; }
           failed[id] = r;
+          return false;
         }
-      }
+      };
+      let progress = false;
+      for (const id of order) if (await trySet(id)) progress = true;
+      if (progress) for (const id of order) if (failed[id] === 'full') await trySet(id);
       if (Object.keys(failed).length) {
         log('Sync: could not sync', Object.keys(failed).length, 'note(s):', Object.values(failed).join(', '));
       }
@@ -179,14 +218,17 @@
 
     for (const id of ids) {
       const l = L[NOTE + id];
-      const s = fromSync(S, id);
+      const s = await fromSync(S, id);
       if (s === 'partial') continue; // still arriving; the change listener will pick it up
       const m = metaOf(id);
       const sc = S[SNOTE + id]?.bc || 0;
       if (l && s) {
         if (newer(l, s)) dirty.add(id);
         else if (newer(s, l)) { toLocal[NOTE + id] = s; meta[id] = { u: s.updated, c: sc }; }
-        else meta[id] = { u: s.updated, c: sc };
+        else {
+          meta[id] = { u: s.updated, c: sc };
+          if (!S[SNOTE + id].z) dirty.add(id); // stored uncompressed: re-upload smaller
+        }
       } else if (l) {
         // Synced before and unchanged since -> it was deleted on another computer.
         if (m && (l.updated || 0) <= m.u) { localRemove.push(NOTE + id); delete meta[id]; }
@@ -375,7 +417,7 @@
       const toLocal = {};
       const rm = [];
       for (const id of ids) {
-        const s = fromSync(S, id);
+        const s = await fromSync(S, id);
         if (!s || s === 'partial') continue;           // wait for the rest of the chunks
         if (metaOf(id)?.u === s.updated) continue;     // our own upload
         const cur = (await LOCAL.get(NOTE + id))[NOTE + id];
