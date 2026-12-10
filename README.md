@@ -16,7 +16,7 @@ After you change any file, click the reload icon on the extension card, then ref
 **On Google Scholar**
 - Click **✎ Add note** under any result, or click an existing note card, to open the full-note editor over the page.
 - The editor is split in two:
-  - **Summary** (top): plain text, shown on the small card beside the result.
+  - **Summary** (top): a few lines with **bold**, *italic*, underline and bullet lists (buttons above the box, Ctrl+B/I/U, or type “- ” to start a list), shown on the small card beside the result.
   - **Full notes** (bottom): rich text with headings, bold, italic, underline, strikethrough, highlight, superscript/subscript, lists, quotes, code blocks, links, **tables**, **maths** and **sketches**.
 - Drag the bar between the two parts to resize them. Everything saves as you type; Esc or clicking outside closes the editor.
 - **⤢** opens the note in its own tab.
@@ -67,7 +67,7 @@ Notes sync through your Chrome profile (`chrome.storage.sync`). For this to work
 
 Notes on sync:
 
-- **Limits:** Chrome sync holds about 100 KB in total across all notes. Full notes are split into chunks, so a single long note is fine, but heavy formatting fills the space faster. The summary of one note can be up to about 7,500 characters. Notes that don't fit stay on that computer, and the side panel says so.
+- **Limits:** Chrome sync holds about 100 KB in total across all notes. Full notes are split into chunks, so a single long note is fine, but heavy formatting fills the space faster. The summary of one note can be up to about 3,000 characters (it is stored both formatted and as plain text). Notes that don't fit stay on that computer, and the side panel says so.
 - **Sketches sync** as part of their note, and count towards the 100 KB like text does.
 - **Update every computer:** an older copy of Marginalia doesn't know about sketches and drops them if you edit that note there.
 - **Timing:** changes upload a few seconds after you stop typing. If a note was edited on two computers, the most recent edit wins.

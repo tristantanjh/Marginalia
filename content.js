@@ -187,9 +187,12 @@
     title.textContent = n.title || 'Untitled';
     title.title = n.title || '';
     const summary = card.querySelector('.gsn-summary');
-    summary.textContent = n.text?.trim() || '';
+    const rich = summaryNodes(n);
+    summary.classList.toggle('gsn-rich', !!rich);
     summary.classList.toggle('gsn-empty', !n.text?.trim());
     if (!n.text?.trim()) summary.textContent = 'No summary yet: click to add one.';
+    else if (rich) summary.replaceChildren(rich);
+    else summary.textContent = n.text.trim();
     const words = n.bodyWords || 0;
     const sketches = (n.body?.match(/data-sketch=/g) || []).length;
     card.querySelector('.gsn-full').textContent = n.body
@@ -197,6 +200,29 @@
       : '＋ Full notes';
     applyCollapsed(id);
     updateDate(id);
+  }
+
+  // The formatted summary as DOM nodes (only bold, italic, underline, lists, paragraphs,
+  // line breaks), or null to show the plain text: no formatting, or an older version
+  // of the extension changed the text without it.
+  const SUMMARY_TAGS = new Set(['B', 'I', 'U', 'UL', 'OL', 'LI', 'BR', 'P']);
+  function summaryNodes(n) {
+    if (!n.textHtml || !n.text?.trim()) return null;
+    const doc = new DOMParser().parseFromString('<body>' + n.textHtml + '</body>', 'text/html');
+    const norm = (s) => s.replace(/^\s*\d+\.\s/gm, '').replace(/[\s•]+/g, '');
+    if (norm(doc.body.textContent || '') !== norm(n.text)) return null;
+    const out = document.createDocumentFragment();
+    (function copy(src, dest) {
+      for (const node of src.childNodes) {
+        if (node.nodeType === 3) { dest.appendChild(document.createTextNode(node.data)); continue; }
+        if (node.nodeType !== 1) continue;
+        if (!SUMMARY_TAGS.has(node.tagName)) { copy(node, dest); continue; }
+        const el = document.createElement(node.tagName.toLowerCase());
+        dest.appendChild(el);
+        copy(node, el);
+      }
+    })(doc.body, out);
+    return out;
   }
 
   function removeCard(id) {
@@ -250,7 +276,7 @@
     }
     const result = r || findResult(id);
     const existing = notes.get(id);
-    const { text, body, bodyWords, images, collapsed, created, updated, ...meta } = existing || {};
+    const { text, textHtml, body, bodyWords, images, collapsed, created, updated, ...meta } = existing || {};
     const info = { ...(result ? paperInfo(result) : {}), ...meta };
     const q = new URLSearchParams({ id, layout: 'modal', info: JSON.stringify(info), focus: existing ? 'auto' : 'summary' });
 
@@ -362,7 +388,7 @@
     if (!outbound) return;
 
     const id = noteIdOf(r);
-    const { text, body, bodyWords, images, collapsed, created, updated, ...meta } = notes.get(id) || {};
+    const { text, textHtml, body, bodyWords, images, collapsed, created, updated, ...meta } = notes.get(id) || {};
     chrome.runtime
       .sendMessage({
         type: 'paper-click',

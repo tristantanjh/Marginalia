@@ -89,6 +89,16 @@
           mask-image: linear-gradient(to bottom, #000 80%, transparent);
 }
 .gsn-summary.gsn-empty { color: #b3a56b; font-style: italic; }
+.gsn-summary.gsn-rich { white-space: normal; }
+.gsn-summary p { margin: 0; padding: 0; }
+.gsn-summary ul, .gsn-summary ol { margin: 2px 0; padding: 0 0 0 18px; }
+.gsn-summary ul { list-style: disc outside; }
+.gsn-summary ol { list-style: decimal outside; }
+.gsn-summary li { margin: 0; padding: 0; display: list-item; }
+.gsn-summary b { font-weight: bold; }
+.gsn-summary i { font-style: italic; }
+.gsn-summary u { text-decoration: underline; }
+
 
 .gsn-foot {
   display: flex;

@@ -184,7 +184,7 @@ async function linkPaper(tab, p, { force = false } = {}) {
 
   let id, info;
   if (ex) {
-    const { _bodyText, text, body, bodyWords, collapsed, created, updated, ...meta } = ex;
+    const { _bodyText, text, textHtml, body, bodyWords, collapsed, created, updated, ...meta } = ex;
     id = ex.id;
     info = meta;
     // A note made before Scholar was found: now it can link to the Scholar result.
@@ -530,7 +530,8 @@ $('file').addEventListener('change', async (e) => {
     const updates = {};
     let count = 0;
     for (const n of incoming) {
-      if (!n?.id || typeof n.text !== 'string' || (n.body != null && typeof n.body !== 'string')) continue;
+      if (!n?.id || typeof n.text !== 'string' || (n.body != null && typeof n.body !== 'string') ||
+        (n.textHtml != null && typeof n.textHtml !== 'string')) continue;
       const cur = existing[PREFIX + n.id];
       if (!cur || (n.updated || 0) > (cur.updated || 0)) { updates[PREFIX + n.id] = n; count++; }
     }
@@ -562,7 +563,7 @@ async function renderSync() {
     const long = unsynced.filter(([, r]) => r === 'too-long').length;
     el.className = 'warn';
     el.textContent = `⚠ ${unsynced.length} note(s) not synced — ` +
-      (long ? `${long} too long (max ~7,500 characters each)` : '') +
+      (long ? `${long} with a summary too long to sync (max ~3,000 characters)` : '') +
       (long && long < unsynced.length ? '; ' : '') +
       (long < unsynced.length ? 'Chrome sync storage is full' : '') +
       `. They're still saved on this computer.`;

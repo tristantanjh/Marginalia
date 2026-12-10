@@ -22,8 +22,17 @@
 
   <main id="split">
     <section id="summary-pane">
-      <label for="summary">Summary <span class="hint">— shown on the Scholar page</span></label>
-      <textarea id="summary" placeholder="Key takeaway in a line or two…" spellcheck="true"></textarea>
+      <div class="s-head">
+        <label id="summary-label">Summary <span class="hint">— shown on the Scholar page</span></label>
+        <div id="s-toolbar" role="toolbar" aria-label="Summary formatting">
+          <button type="button" data-scmd="bold" title="Bold (Ctrl+B)"><b>B</b></button>
+          <button type="button" data-scmd="italic" title="Italic (Ctrl+I)"><i>I</i></button>
+          <button type="button" data-scmd="underline" title="Underline (Ctrl+U)"><u>U</u></button>
+          <button type="button" data-scmd="insertUnorderedList" title="Bulleted list (type “- ”)">•≡</button>
+        </div>
+      </div>
+      <div id="summary" class="empty" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true"
+           aria-labelledby="summary-label" data-placeholder="Key takeaway in a line or two… “- ” starts a bullet list."></div>
     </section>
 
     <div id="splitter" title="Drag to resize" role="separator" aria-orientation="horizontal"></div>

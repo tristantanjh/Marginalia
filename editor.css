@@ -66,21 +66,40 @@ button { font: inherit; }
   padding: 10px 16px 6px;
   background: #fffdf3;
 }
-#summary-pane label { font-size: 12px; font-weight: 600; color: #8a7a3a; margin-bottom: 4px; }
+#summary-pane .s-head { display: flex; align-items: flex-end; gap: 8px; margin-bottom: 4px; }
+#summary-pane label { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; color: #8a7a3a; }
 #summary-pane .hint { font-weight: normal; color: #b3a56b; }
+#s-toolbar { display: flex; gap: 1px; flex: none; }
+#s-toolbar button {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: #6b5d22;
+  font-size: 12px;
+  cursor: pointer;
+}
+#s-toolbar button:hover { background: #f5ecc4; }
+#s-toolbar button.on { background: #fff1b8; border-color: #e6d06e; }
 
 #summary {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   width: 100%;
   padding: 8px 10px;
   border: 1px solid #ecdfa6;
   border-radius: 6px;
   background: #fff;
-  font: inherit;
-  resize: none;
   outline: none;
+  word-wrap: break-word;
 }
 #summary:focus { border-color: #d9c46a; }
+#summary.empty::before { content: attr(data-placeholder); color: #aaa; pointer-events: none; position: absolute; }
+#summary p, #summary div { margin: 0; }
+#summary ul, #summary ol { margin: 2px 0; padding-left: 22px; }
 
 #splitter {
   flex: none;

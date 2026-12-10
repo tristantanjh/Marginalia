@@ -3,9 +3,10 @@
 //   modal  inside an overlay on the Scholar page
 //   panel  inside the side panel
 //   tab    in its own browser tab
-// Top: plain-text summary (shown on the Scholar card). Bottom: rich notes.
+// Top: summary (shown on the Scholar card): bold, italic, underline, lists. Bottom: rich notes.
 //
-// Stored note: { id, title, authors, url, scholarUrl, text (summary), body (clean HTML),
+// Stored note: { id, title, authors, url, scholarUrl, text (summary as plain text),
+//                textHtml (summary as clean HTML), body (clean HTML),
 //                bodyWords, collapsed, created, updated }
 // Sketches live inside the body as <span data-sketch="…">: only the pen strokes,
 // packed small, so they sync with the rest of the note.
@@ -248,6 +249,82 @@
   const escAttr = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const escHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+  // ---------- Summary: a small subset (bold, italic, underline, lists, line breaks) ----------
+
+  const S_MAP = { B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u', INS: 'u', UL: 'ul', OL: 'ol', LI: 'li', BR: 'br', P: 'p', DIV: 'p' };
+  const S_BLOCK = /^(P|DIV|H[1-6]|BLOCKQUOTE|PRE|TR|TABLE)$/;
+
+  function sanitizeSummary(html) {
+    const doc = new DOMParser().parseFromString('<body>' + (html || '') + '</body>', 'text/html');
+    const out = document.createElement('div');
+    cleanSummary(doc.body, out);
+    return out.innerHTML;
+  }
+
+  function cleanSummary(src, dest) {
+    for (const node of src.childNodes) {
+      if (node.nodeType === 3) {
+        const t = node.data.replace(/​/g, '');
+        if (t) dest.appendChild(document.createTextNode(t));
+        continue;
+      }
+      if (node.nodeType !== 1) continue;
+      const tag = node.tagName.toUpperCase();
+      if (DROP.has(tag)) continue;
+      if (node.hasAttribute('data-tex')) { dest.appendChild(document.createTextNode(node.getAttribute('data-tex'))); continue; }
+      if (node.hasAttribute('data-sketch')) continue;
+      const style = (node.getAttribute('style') || '').toLowerCase();
+      let name = S_MAP[tag] || (S_BLOCK.test(tag) ? 'p' : null);
+      if (name === 'b' && /font-weight\s*:\s*(normal|[1-5]00)\b/.test(style)) name = null; // Google Docs wrapper
+      // Inline styles (pasted from Docs/Word) become tags.
+      let target = dest;
+      const wraps = [];
+      if (/font-weight\s*:\s*(bold|[6-9]00)/.test(style) && name !== 'b') wraps.push('b');
+      if (/font-style\s*:\s*italic/.test(style) && name !== 'i') wraps.push('i');
+      if (/text-decoration[^;]*underline/.test(style) && name !== 'u') wraps.push('u');
+      if (name) wraps.unshift(name);
+      for (const w of wraps) {
+        const el = document.createElement(w);
+        target.appendChild(el);
+        target = el;
+      }
+      if (name !== 'br') cleanSummary(node, target);
+    }
+  }
+
+  // Plain text of a summary (for search, and for older versions of the extension):
+  // one line per paragraph or list item, list items starting with "• ".
+  function summaryPlain(html) {
+    const doc = new DOMParser().parseFromString('<body>' + (html || '') + '</body>', 'text/html');
+    let out = '';
+    const nl = () => { if (out && !out.endsWith('\n')) out += '\n'; };
+    (function walk(el) {
+      for (const n of el.childNodes) {
+        if (n.nodeType === 3) { out += n.data; continue; }
+        if (n.nodeType !== 1) continue;
+        const t = n.tagName;
+        if (t === 'BR') { out += '\n'; continue; }
+        const block = /^(P|DIV|UL|OL|LI)$/.test(t);
+        if (block) nl();
+        if (t === 'LI') out += (n.parentElement?.tagName === 'OL' ? [...n.parentElement.children].indexOf(n) + 1 + '. ' : '• ');
+        walk(n);
+        if (block) nl();
+      }
+    })(doc.body);
+    return out.replace(/[ \t]+\n/g, '\n').replace(/\n+$/, '');
+  }
+
+  const plainToHtml = (t) => escHtml(t || '').replace(/\n/g, '<br>');
+
+  // The formatted summary, unless an older version of the extension (on another
+  // computer) has since changed the plain text without it.
+  function summaryHtmlOf(n) {
+    if (!n?.textHtml) return plainToHtml(n?.text);
+    const norm = (s) => s.replace(/^\s*\d+\.\s/gm, '').replace(/[\s•]+/g, '');
+    const fromHtml = new DOMParser().parseFromString(n.textHtml, 'text/html').body.textContent || '';
+    return norm(fromHtml) === norm(n.text || '') ? sanitizeSummary(n.textHtml) : plainToHtml(n.text);
+  }
+
   function countWords(html) {
     // Space out block ends so "<p>a</p><p>b</p>" counts as two words.
     const spaced = (html || '').replace(/<\/(p|div|h[1-6]|li|blockquote|pre|td|th|tr)>|<br\s*\/?>/gi, ' $&');
@@ -332,7 +409,8 @@
   }
 
   function fill(n) {
-    summaryEl.value = n?.text || '';
+    summaryEl.innerHTML = summaryHtmlOf(n);
+    updateSummaryEmpty();
     bodyEl.innerHTML = sanitize(n?.body || '');
     hydrate();
     showMeta();
@@ -362,7 +440,8 @@
     if (!dirty) return Promise.resolve();
     dirty = false;
     const key = PREFIX + id;
-    const text = summaryEl.value;
+    const textHtml = isSummaryEmpty() ? '' : sanitizeSummary(summaryEl.innerHTML).trim();
+    const text = summaryPlain(textHtml);
     const body = isBodyEmpty() ? '' : sanitize(bodyEl.innerHTML).trim();
 
     if (!text.trim() && !body) {
@@ -377,6 +456,7 @@
       ...(note || {}),
       id,
       text,
+      textHtml,
       body,
       bodyWords: countWords(body),
       collapsed: note?.collapsed || false,
@@ -401,7 +481,7 @@
         if (!typing) { note = null; fill(null); setStatus('Deleted'); }
       } else if (c.newValue.updated !== note?.updated) {
         if (typing) {
-          note = { ...c.newValue, text: note?.text, body: note?.body }; // keep metadata fresh; our text wins
+          note = { ...c.newValue, text: note?.text, textHtml: note?.textHtml, body: note?.body }; // keep metadata fresh; our text wins
         } else {
           const scroll = bodyEl.scrollTop;
           note = c.newValue;
@@ -413,9 +493,95 @@
     }
   });
 
-  summaryEl.addEventListener('input', () => { autoGrowSummary(); scheduleSave(); });
+  // =====================================================================
+  // Summary box
+  // =====================================================================
 
-  function autoGrowSummary() { /* the pane has a fixed height; the textarea scrolls inside it */ }
+  function isSummaryEmpty() { return !summaryEl.textContent.replace(/​/g, '').trim(); }
+
+  function updateSummaryEmpty() {
+    const empty = isSummaryEmpty() && !summaryEl.querySelector('li');
+    // An emptied box can keep a stray <br>; clear it so the placeholder shows.
+    if (empty && document.activeElement !== summaryEl && summaryEl.innerHTML) summaryEl.innerHTML = '';
+    summaryEl.classList.toggle('empty', empty);
+  }
+
+  const inSummary = (n) => !!n && summaryEl.contains(n.nodeType === 3 ? n.parentNode : n);
+  const sToolbar = $('s-toolbar');
+
+  function updateSummaryToolbar() {
+    if (!inSummary(sel().anchorNode)) return;
+    for (const b of sToolbar.querySelectorAll('button[data-scmd]')) {
+      let on = false;
+      try { on = document.queryCommandState(b.dataset.scmd); } catch {}
+      b.classList.toggle('on', on);
+    }
+  }
+
+  sToolbar.addEventListener('mousedown', (e) => {
+    if (e.target.closest('button')) e.preventDefault(); // keep the selection in the summary
+  });
+  sToolbar.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-scmd]');
+    if (!b) return;
+    if (!inSummary(sel().anchorNode)) {
+      summaryEl.focus();
+      const r = document.createRange();
+      r.selectNodeContents(summaryEl);
+      r.collapse(false);
+      sel().removeAllRanges();
+      sel().addRange(r);
+    }
+    document.execCommand(b.dataset.scmd);
+    updateSummaryEmpty();
+    updateSummaryToolbar();
+    scheduleSave();
+  });
+
+  summaryEl.addEventListener('input', () => { updateSummaryEmpty(); scheduleSave(); });
+  summaryEl.addEventListener('blur', updateSummaryEmpty);
+  document.addEventListener('selectionchange', updateSummaryToolbar);
+
+  // "- " or "* " at the start of a line starts a bulleted list, "1. " a numbered one.
+  summaryEl.addEventListener('keydown', (e) => {
+    if (e.key !== ' ' || e.ctrlKey || e.metaKey) return;
+    const s = sel();
+    if (!s.isCollapsed || !inSummary(s.anchorNode)) return;
+    let block = s.anchorNode.nodeType === 3 ? s.anchorNode.parentElement : s.anchorNode;
+    if (block.closest('li')) return;
+    while (block !== summaryEl && !/^(P|DIV)$/.test(block.tagName)) block = block.parentElement;
+    const r = document.createRange();
+    r.setStart(block, 0);
+    r.setEnd(s.anchorNode, s.anchorOffset);
+    // Lines split by <br>: only the text after the last break before the caret counts.
+    const brs = [...block.querySelectorAll('br')].filter((b) => r.intersectsNode(b));
+    if (brs.length) r.setStartAfter(brs[brs.length - 1]);
+    const typed = r.toString();
+    const act = typed === '-' || typed === '*' ? 'insertUnorderedList' : typed === '1.' ? 'insertOrderedList' : null;
+    if (!act) return;
+    e.preventDefault();
+    s.removeAllRanges();
+    s.addRange(r);
+    document.execCommand('delete');
+    document.execCommand(act);
+    updateSummaryEmpty();
+    updateSummaryToolbar();
+  });
+
+  summaryEl.addEventListener('paste', (e) => {
+    const dt = e.clipboardData;
+    const html = dt?.getData('text/html');
+    const text = dt?.getData('text/plain');
+    e.preventDefault();
+    if (html) document.execCommand('insertHTML', false, sanitizeSummary(html));
+    else if (text) document.execCommand('insertHTML', false, plainToHtml(text));
+    else if ([...(dt?.files || [])].length) setStatus('Images aren’t supported in the summary');
+  });
+  summaryEl.addEventListener('drop', (e) => {
+    if ((e.dataTransfer?.files || []).length) e.preventDefault();
+  });
+
+  function autoGrowSummary() { /* the pane has a fixed height; the box scrolls inside it */ }
 
   // =====================================================================
   // Selection helpers
@@ -1328,7 +1494,7 @@
   let delArmed = null;
   $('delete').addEventListener('click', async () => {
     const btn = $('delete');
-    if (!note && !summaryEl.value.trim() && isBodyEmpty()) return;
+    if (!note && isSummaryEmpty() && isBodyEmpty()) return;
     if (!delArmed) {
       btn.textContent = 'Delete?';
       btn.style.width = 'auto';
@@ -1378,9 +1544,13 @@
   load().then(() => {
     const focus = params.get('focus');
     if (focus === 'none') return;
-    if (focus === 'summary' || (focus !== 'body' && !summaryEl.value.trim())) {
+    if (focus === 'summary' || (focus !== 'body' && isSummaryEmpty())) {
       summaryEl.focus();
-      summaryEl.setSelectionRange(summaryEl.value.length, summaryEl.value.length);
+      const r = document.createRange();
+      r.selectNodeContents(summaryEl);
+      r.collapse(false);
+      sel().removeAllRanges();
+      sel().addRange(r);
     } else if (focus) {
       bodyEl.focus();
       const r = document.createRange();
@@ -1392,7 +1562,7 @@
   });
 
   // Exposed for tests.
-  self.__marginaliaEditor = { sanitize, countWords };
+  self.__marginaliaEditor = { sanitize, countWords, sanitizeSummary, summaryPlain };
 })();
 
 // Where to find a paper on Scholar: its cluster page if known, otherwise a search for its exact title.
