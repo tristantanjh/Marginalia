@@ -85,6 +85,32 @@ h1 { margin: 0; font-size: 15px; }
   font: inherit;
 }
 
+#sort-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -2px 12px 6px;
+  font-size: 12px;
+  color: #666;
+}
+#sort { min-width: 0; flex: 0 1 auto; padding: 2px 4px; border: 1px solid #ccc; border-radius: 4px; font: inherit; color: #222; background: #fff; }
+#sort-dir {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  background: #fff;
+  font: inherit;
+  color: #222;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#sort-dir:hover { background: #f3f3f3; }
+#sort-dir[hidden] { display: none; }
+#sort-bar .only { margin-left: auto; display: flex; align-items: center; gap: 3px; white-space: nowrap; cursor: pointer; }
+.row.paper .sub .meta { color: #8a6d00; }
+
 /* ---------- Tree ---------- */
 
 #tree-wrap { flex: 1 1 auto; min-height: 60px; overflow: auto; padding: 0 6px 8px; }
@@ -92,6 +118,7 @@ h1 { margin: 0; font-size: 15px; }
 #list ul { list-style: none; margin: 0; padding: 0; }
 #empty { color: #666; text-align: center; padding: 12px; }
 #tree-tip { margin: 10px 6px 0; font-size: 11px; color: #999; }
+#sort-tip { margin: 2px 6px 8px; padding: 6px 8px; font-size: 11px; color: #6b5a12; background: #fffbe8; border: 1px solid #ecdfa6; border-radius: 6px; }
 
 .row {
   position: relative;

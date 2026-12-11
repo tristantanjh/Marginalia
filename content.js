@@ -496,6 +496,16 @@
     return libQueue;
   }
 
+  // When each paper was added: My library ("All", view 1) lists the newest first,
+  // so a complete read of it gives every paper's `rank` (0 = newest), as of
+  // `lib.rankedAt`. A paper seen saved for the first time after that gets
+  // `savedAt` (when we saw it), which puts it above all ranked papers.
+  function noteNewlySaved(lib, old, it) {
+    if (old?.saved) return;                       // already known as saved
+    if (lib.rankedAt) it.savedAt = Date.now();    // else the next full read ranks it
+  }
+  function forgetSaved(it) { delete it.rank; delete it.savedAt; }
+
   // Saved papers seen on library page(s). `all`: these are every paper in view `view`.
   function applyLibraryItems(lib, view, items, all, readingList) {
     const seen = new Set();
@@ -506,12 +516,18 @@
       // The reading list isn't shown as a chip: keep what we know unless told.
       if (readingList ? readingList.has(it.did) : old?.labels?.includes('6') && view !== '6') labels.add('6');
       if (readingList && !readingList.has(it.did)) labels.delete('6');
-      lib.items[it.did] = { ...old, ...it, labels: [...labels], saved: true };
+      const next = { ...old, ...it, labels: [...labels], saved: true };
+      noteNewlySaved(lib, old, next);
+      lib.items[it.did] = next;
     }
     if (!all) return;
+    if (view === '1') {
+      items.forEach((it, i) => { const x = lib.items[it.did]; x.rank = i; delete x.savedAt; });
+      lib.rankedAt = Date.now();
+    }
     for (const [did, it] of Object.entries(lib.items)) {
       if (seen.has(did)) continue;
-      if (view === '1') { it.saved = false; it.labels = []; }
+      if (view === '1') { it.saved = false; it.labels = []; forgetSaved(it); }
       else it.labels = (it.labels || []).filter((l) => l !== view);
     }
   }
@@ -527,6 +543,10 @@
         if (page.hasSidebar) lib.labels = page.labels;
         else Object.assign(lib.labels, page.labels);
         applyLibraryItems(lib, view, page.items, all);
+        // "All", newest first: this page's papers sit at start, start+1, …
+        if (view === '1' && !page.filtered) {
+          page.items.forEach((it, i) => { const x = lib.items[it.did]; if (x) x.rank = page.start + i; });
+        }
         if (all && view === '1') lib.fullSyncAt = Date.now();
       }).then(maybeFullSync);
       return;
@@ -541,11 +561,13 @@
         const old = lib.items[did];
         if (!lid && !old) continue; // only remember unsaved papers we knew as saved
         const info = paperInfo(r);
-        lib.items[did] = {
+        const next = {
           labels: [], ...old, did,
           cluster: info.cluster || old?.cluster || '', title: info.title, authors: info.authors,
           saved: !!lid, ...(lid ? { lid } : { labels: [] }),
         };
+        if (lid) noteNewlySaved(lib, old, next); else forgetSaved(next);
+        lib.items[did] = next;
       }
     });
   }
@@ -557,7 +579,9 @@
     if (fullSyncing || !alive()) return;
     const lib = (await store.get(LIB_KEY))[LIB_KEY] || {};
     const now = Date.now();
-    if (now - (lib.fullSyncAt || 0) < FULL_SYNC_EVERY || now - (lib.fullSyncTry || 0) < 5 * 60 * 1000) return;
+    // Without the date-added order yet (rank), read now rather than in 30 minutes.
+    const due = !lib.rankedAt || now - (lib.fullSyncAt || 0) >= FULL_SYNC_EVERY;
+    if (!due || now - (lib.fullSyncTry || 0) < (lib.rankedAt ? 5 * 60 * 1000 : 60 * 1000)) return;
     fullSyncing = true;
     try {
       await updateLibrary((l) => { l.fullSyncTry = now; });

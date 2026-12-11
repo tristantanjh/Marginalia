@@ -353,6 +353,8 @@ async function loadNotes() {
   trees = {};
   for (const [k, v] of Object.entries(all)) if (k.startsWith(F.KEY)) trees[k.slice(F.KEY.length)] = F.normalize(v);
   openKeys = new Set(all[OPEN_KEY] || []);
+  sort = { by: 'custom', dir: 'asc', notesOnly: false, ...(all[SORT_KEY] || {}) };
+  updateSortBar();
   settings = { visible: true, autoPanel: true, detect: true, ...(all[SETTINGS_KEY] || {}) };
   $('visible').checked = settings.visible !== false;
   $('autoPanel').checked = settings.autoPanel !== false;
@@ -417,12 +419,112 @@ function buildGroups() {
       else group('L' + l, names[l], 0, l).papers.push(p);
     }
   }
-  const byTitle = (a, b) => titleOf(a).localeCompare(titleOf(b));
-  for (const g of groups.values()) g.papers.sort(byTitle);
+  for (const g of groups.values()) g.papers = sortedPapers(g.papers);
   return [...groups.values()].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
 }
 
 const titleOf = (p) => p.note?.title || p.it?.title || 'Untitled';
+
+// ---------- Sorting and filtering the tree ----------
+// "Your order" keeps folders and papers where you dragged them (loose papers by
+// title). Any other order sorts the papers inside each label and folder; folders
+// stay on top in your order.
+
+const SORT_KEY = 'treeSort';
+const SORTS = {
+  custom: { dir: 'asc' },
+  added: { dir: 'desc', names: ['Newest first', 'Oldest first'] },
+  year: { dir: 'desc', names: ['Newest first', 'Oldest first'] },
+  edited: { dir: 'desc', names: ['Recent first', 'Oldest first'] },
+  created: { dir: 'desc', names: ['Recent first', 'Oldest first'] },
+  title: { dir: 'asc', names: ['A–Z', 'Z–A'] },
+  author: { dir: 'asc', names: ['A–Z', 'Z–A'] },
+};
+let sort = { by: 'custom', dir: 'asc', notesOnly: false };
+
+const authorsOf = (p) => p.note?.authors || p.it?.authors || '';
+// Scholar's line: "E Irani, KB Hirschman… - Home health care …, 2018 - Taylor & Francis".
+function yearOf(p) {
+  const parts = authorsOf(p).split(/\s[-–]\s/);
+  const ys = (parts.length > 1 ? parts.slice(1).join(' ') : parts[0]).match(/\b(1[5-9]\d\d|20\d\d)\b/g);
+  return ys ? +ys[ys.length - 1] : null;
+}
+const firstAuthorOf = (p) => {
+  const a = authorsOf(p).split(/\s[-–]\s/)[0].split(',')[0].replace(/…|\.\.\./g, '').trim();
+  return a ? (a.split(/\s+/).pop() + ' ' + a).toLowerCase() : null; // by surname
+};
+// How recently the paper was added to My library (bigger = newer), from content.js:
+// `savedAt` for papers saved since the last full read, else `rank` in that read.
+function addedScore(p) {
+  const it = p.it;
+  if (!it?.saved) return null;
+  if (it.savedAt) return 1e13 + it.savedAt;
+  return it.rank != null ? 1e12 - it.rank : null;
+}
+
+function sortKey(p) {
+  switch (sort.by) {
+    case 'added': return addedScore(p);
+    case 'year': return yearOf(p);
+    case 'edited': return p.note?.updated || null;
+    case 'created': return p.note?.created || null;
+    case 'author': return firstAuthorOf(p);
+    default: return titleOf(p).toLowerCase();
+  }
+}
+
+// Papers with no value (no year found, no note…) always go last.
+function comparePapers(a, b) {
+  const ka = sortKey(a), kb = sortKey(b);
+  if (ka == null || kb == null) {
+    if (ka != null) return -1;
+    if (kb != null) return 1;
+  } else {
+    const c = typeof ka === 'string' ? ka.localeCompare(kb) : ka - kb;
+    if (c) return sort.dir === 'desc' ? -c : c;
+  }
+  return titleOf(a).localeCompare(titleOf(b));
+}
+const sortedPapers = (ps) => [...ps].sort(sort.by === 'custom'
+  ? (a, b) => titleOf(a).localeCompare(titleOf(b)) : comparePapers);
+
+const fmtDay = (ts) => new Date(ts).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+// A short note on the row about the value it is sorted by.
+function sortMeta(p) {
+  switch (sort.by) {
+    case 'year': return yearOf(p) ? String(yearOf(p)) : '';
+    case 'added': return p.it?.savedAt ? 'Added ' + fmtDay(p.it.savedAt) : '';
+    case 'edited': return p.note?.updated ? 'Edited ' + fmtDay(p.note.updated) : '';
+    case 'created': return p.note?.created ? 'Created ' + fmtDay(p.note.created) : '';
+    default: return '';
+  }
+}
+
+function updateSortBar() {
+  $('sort').value = SORTS[sort.by] ? sort.by : 'custom';
+  const s = SORTS[sort.by] || SORTS.custom;
+  const btn = $('sort-dir');
+  btn.hidden = !s.names;
+  if (s.names) {
+    btn.textContent = (sort.dir === 'desc' ? '↓ ' : '↑ ') + s.names[sort.dir === s.dir ? 0 : 1];
+    btn.title = 'Reverse the order';
+  }
+  $('notes-only').checked = !!sort.notesOnly;
+}
+
+function setSort(patch) {
+  sort = { ...sort, ...patch };
+  local.set({ [SORT_KEY]: sort });
+  updateSortBar();
+  renderList();
+}
+
+$('sort').addEventListener('change', (e) => {
+  const by = SORTS[e.target.value] ? e.target.value : 'custom';
+  setSort({ by, dir: SORTS[by].dir });
+});
+$('sort-dir').addEventListener('click', () => setSort({ dir: sort.dir === 'asc' ? 'desc' : 'asc' }));
+$('notes-only').addEventListener('change', (e) => setSort({ notesOnly: e.target.checked }));
 const isCurrent = (p) => !!editing && (p.note ? p.note.id === editing.id : p.did === editing.id);
 const matches = (p, q) => [titleOf(p), p.note?.authors || p.it?.authors, p.note?.text, p.note?._bodyText]
   .some((s) => s?.toLowerCase().includes(q));
@@ -440,8 +542,9 @@ function renderList() {
 
   for (const g of buildGroups()) {
     total += g.papers.length;
-    const vis = q ? g.papers.filter((p) => matches(p, q)) : g.papers;
-    if (q && !vis.length) continue;
+    const filtering = !!q || !!sort.notesOnly;
+    const vis = g.papers.filter((p) => (!sort.notesOnly || p.note) && (!q || matches(p, q)));
+    if (filtering && !vis.length) continue;
     shown += vis.length;
     const key = 'G:' + g.key;
     const open = !!q || openKeys.has(key);
@@ -464,10 +567,12 @@ function renderList() {
     const tree = treeOf(g.label);
     if (Object.keys(tree.names).length) anyFolders = true;
     const inLabel = new Map(g.papers.map((p) => [p.did, p]));
-    const visible = q ? new Set(vis.map((p) => p.did)) : null;
+    const visible = filtering ? new Set(vis.map((p) => p.did)) : null;
     renderContainer(list, g.label, tree, '', 1, inLabel, visible, !!q);
   }
 
+  $('sort-tip').hidden = sort.by !== 'added' ||
+    Object.values(library.items || {}).some((it) => it.saved && (it.rank != null || it.savedAt));
   $('tree-wrap').scrollTop = scroll;
   $('empty').hidden = total > 0;
   $('tree-tip').hidden = !anyLabels || anyFolders;
@@ -487,32 +592,38 @@ function papersIn(tree, fid, inLabel, visible, out = new Set(), seen = new Set()
 }
 
 function renderContainer(list, label, tree, cid, depth, inLabel, visible, searching) {
+  // What this level holds, in your order: { fid } or { p, container }.
+  const items = [];
   for (const e of tree.kids[cid] || []) {
     const id = e.slice(2);
-    if (e.startsWith('f:')) {
-      const count = papersIn(tree, id, inLabel, visible).size;
-      if (searching && !count) continue;
-      const key = 'F:' + label + ':' + id;
-      const open = searching || openKeys.has(key);
-      list.append(rowEl({
-        kind: 'folder', depth, open, icon: open ? '📂' : '📁', name: tree.names[id] || 'Folder', count, cls: 'folder',
-        data: { label, fid: id, entry: e, container: cid, toggle: key }, draggable: true,
-        action: { text: '⋯', title: 'Folder options', fn: (ev) => folderMenu(label, id, ev) },
-      }));
-      if (open) renderContainer(list, label, tree, id, depth + 1, inLabel, visible, searching);
-    } else {
-      const p = inLabel.get(id);
-      if (!p || (visible && !visible.has(id))) continue;
-      list.append(paperEl(p, { depth, label, container: cid, tree }));
+    if (e.startsWith('f:')) { items.push({ fid: id }); continue; }
+    const p = inLabel.get(id);
+    if (p && (!visible || visible.has(id))) items.push({ p, container: cid });
+  }
+  if (cid === '') {
+    // Loose: papers of the label in no folder (and not placed at the top level either).
+    const placed = new Set();
+    for (const l of Object.values(tree.kids)) for (const e of l) if (e.startsWith('p:')) placed.add(e.slice(2));
+    for (const p of inLabel.values()) {
+      if (!placed.has(p.did) && (!visible || visible.has(p.did))) items.push({ p, container: null });
     }
   }
-  if (cid !== '') return;
-  // Loose: papers of the label in no folder (and not placed at the top level either).
-  const placed = new Set();
-  for (const l of Object.values(tree.kids)) for (const e of l) if (e.startsWith('p:')) placed.add(e.slice(2));
-  for (const p of inLabel.values()) {
-    if (placed.has(p.did) || (visible && !visible.has(p.did))) continue;
-    list.append(paperEl(p, { depth, label, container: null, tree }));
+  const ordered = sort.by === 'custom' ? items
+    : [...items.filter((x) => x.fid), ...items.filter((x) => x.p).sort((a, b) => comparePapers(a.p, b.p))];
+
+  for (const x of ordered) {
+    if (x.p) { list.append(paperEl(x.p, { depth, label, container: x.container, tree })); continue; }
+    const id = x.fid;
+    const count = papersIn(tree, id, inLabel, visible).size;
+    if (visible && !count) continue;
+    const key = 'F:' + label + ':' + id;
+    const open = searching || openKeys.has(key);
+    list.append(rowEl({
+      kind: 'folder', depth, open, icon: open ? '📂' : '📁', name: tree.names[id] || 'Folder', count, cls: 'folder',
+      data: { label, fid: id, entry: 'f:' + id, container: cid, toggle: key }, draggable: true,
+      action: { text: '⋯', title: 'Folder options', fn: (ev) => folderMenu(label, id, ev) },
+    }));
+    if (open) renderContainer(list, label, tree, id, depth + 1, inLabel, visible, searching);
   }
 }
 
@@ -558,7 +669,10 @@ function paperEl(p, { depth, label, container, tree }) {
   const title = titleOf(p);
   txt.append(Object.assign(document.createElement('span'), { className: 'nm', textContent: title }));
   const summary = p.note?.text?.trim().split('\n')[0] || '';
-  const sub = Object.assign(document.createElement('span'), { className: 'sub', textContent: summary || p.note?.authors || p.it?.authors || '' });
+  const sub = Object.assign(document.createElement('span'), { className: 'sub' });
+  const meta = sortMeta(p);
+  if (meta) sub.append(Object.assign(document.createElement('span'), { className: 'meta', textContent: meta + ' · ' }));
+  sub.append(summary || p.note?.authors || p.it?.authors || '');
   txt.append(sub);
   li.append(tw, ic, txt);
   li.title = title + (p.note ? '\nClick to open its note' : '\nNo note yet: click to write one');
