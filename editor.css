@@ -97,6 +97,9 @@ button { font: inherit; }
   word-wrap: break-word;
 }
 #summary:focus { border-color: #d9c46a; }
+#s-count { flex: none; font-size: 11px; color: #b3a56b; font-variant-numeric: tabular-nums; }
+#s-count.near { color: #a07a00; }
+#s-count.over { color: #a1261a; font-weight: 600; }
 #summary.empty::before { content: attr(data-placeholder); color: #aaa; pointer-events: none; position: absolute; }
 #summary p, #summary div { margin: 0; }
 #summary ul, #summary ol { margin: 2px 0; padding-left: 22px; }

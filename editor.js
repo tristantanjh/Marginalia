@@ -411,6 +411,7 @@
   function fill(n) {
     summaryEl.innerHTML = summaryHtmlOf(n);
     updateSummaryEmpty();
+    updateSummaryCount();
     bodyEl.innerHTML = sanitize(n?.body || '');
     hydrate();
     showMeta();
@@ -499,6 +500,58 @@
 
   function isSummaryEmpty() { return !summaryEl.textContent.replace(/​/g, '').trim(); }
 
+  // The summary sits beside the paper on the Scholar page, so keep it short
+  // enough to fit beside one result: at most S_MAX_CHARS characters on
+  // S_MAX_LINES lines (paragraphs, list items or line breaks).
+  const S_MAX_CHARS = 300;
+  const S_MAX_LINES = 4;
+  const sCount = $('s-count');
+
+  function summaryStats() {
+    if (isSummaryEmpty()) return { chars: 0, lines: 0 };
+    const plain = summaryPlain(sanitizeSummary(summaryEl.innerHTML));
+    const lines = plain.split('\n');
+    // Bullets and numbers are added by the list, not typed, so they don't count.
+    const chars = lines.reduce((t, l) => t + l.replace(/^(• |\d+\. )/, '').length, 0);
+    return { chars, lines: lines.length };
+  }
+
+  function updateSummaryCount() {
+    const { chars, lines } = summaryStats();
+    const over = chars > S_MAX_CHARS || lines > S_MAX_LINES;
+    sCount.textContent = `${chars}/${S_MAX_CHARS}` + (lines > S_MAX_LINES ? ` · ${lines}/${S_MAX_LINES} lines` : '');
+    sCount.title = over
+      ? 'Too long to fit beside the paper on the Scholar page: shorten it, or put the rest in the notes below.'
+      : `Up to ${S_MAX_CHARS} characters on ${S_MAX_LINES} lines, so it fits beside the paper.`;
+    sCount.classList.toggle('over', over);
+    sCount.classList.toggle('near', !over && (chars > S_MAX_CHARS - 30 || lines === S_MAX_LINES));
+  }
+
+  // Characters currently selected inside the summary (replaced by what is typed).
+  function selectedChars() {
+    const s = sel();
+    return s.rangeCount && inSummary(s.anchorNode) ? s.toString().replace(/\n/g, '').length : 0;
+  }
+
+  // Refuse typing that would take the summary past the cap. Deleting always works.
+  summaryEl.addEventListener('beforeinput', (e) => {
+    const t = e.inputType;
+    if (!t.startsWith('insert') || t === 'insertFromPaste' || e.isComposing) return;
+    const { chars, lines } = summaryStats();
+    const newLine = t === 'insertParagraph' || t === 'insertLineBreak' ||
+      t === 'insertUnorderedList' || t === 'insertOrderedList';
+    if (newLine && lines >= S_MAX_LINES) { e.preventDefault(); flashCount(); return; }
+    const added = (e.data || e.dataTransfer?.getData('text/plain') || '').length;
+    if (added && chars - selectedChars() + added > S_MAX_CHARS) { e.preventDefault(); flashCount(); }
+  });
+
+  let flashTimer = 0;
+  function flashCount() {
+    sCount.classList.add('over');
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(updateSummaryCount, 600);
+  }
+
   function updateSummaryEmpty() {
     const empty = isSummaryEmpty() && !summaryEl.querySelector('li');
     // An emptied box can keep a stray <br>; clear it so the placeholder shows.
@@ -534,11 +587,12 @@
     }
     document.execCommand(b.dataset.scmd);
     updateSummaryEmpty();
+    updateSummaryCount();
     updateSummaryToolbar();
     scheduleSave();
   });
 
-  summaryEl.addEventListener('input', () => { updateSummaryEmpty(); scheduleSave(); });
+  summaryEl.addEventListener('input', () => { updateSummaryEmpty(); updateSummaryCount(); scheduleSave(); });
   summaryEl.addEventListener('blur', updateSummaryEmpty);
   document.addEventListener('selectionchange', updateSummaryToolbar);
 
@@ -565,6 +619,7 @@
     document.execCommand('delete');
     document.execCommand(act);
     updateSummaryEmpty();
+    updateSummaryCount();
     updateSummaryToolbar();
   });
 
@@ -573,8 +628,25 @@
     const html = dt?.getData('text/html');
     const text = dt?.getData('text/plain');
     e.preventDefault();
-    if (html) document.execCommand('insertHTML', false, sanitizeSummary(html));
-    else if (text) document.execCommand('insertHTML', false, plainToHtml(text));
+    const { chars, lines } = summaryStats();
+    const roomChars = S_MAX_CHARS - chars + selectedChars();
+    const roomLines = S_MAX_LINES - Math.max(lines, 1);
+    const pasted = html ? summaryPlain(sanitizeSummary(html)) : (text || '').replace(/\r\n?/g, '\n');
+    const fits = pasted.replace(/\n/g, '').length <= roomChars && (pasted.match(/\n/g) || []).length <= roomLines;
+    if (html && fits) document.execCommand('insertHTML', false, sanitizeSummary(html));
+    else if (pasted && fits) document.execCommand('insertHTML', false, plainToHtml(pasted));
+    else if (pasted) {
+      // Too long: paste the part that fits, as plain text.
+      let out = '', used = 0, nl = 0;
+      for (const ch of pasted) {
+        if (ch === '\n') { if (nl >= roomLines) break; nl++; out += ch; continue; }
+        if (used >= roomChars) break;
+        used++; out += ch;
+      }
+      if (out.trim()) document.execCommand('insertHTML', false, plainToHtml(out.replace(/\s+$/, '')));
+      flashCount();
+      setStatus('Summary is capped at ' + S_MAX_CHARS + ' characters: put the rest in the notes below');
+    }
     else if ([...(dt?.files || [])].length) setStatus('Images aren’t supported in the summary');
   });
   summaryEl.addEventListener('drop', (e) => {

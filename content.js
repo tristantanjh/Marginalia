@@ -8,7 +8,7 @@
   const SETTINGS_KEY = 'settings';
   const GAP = 24;                  // px between results column and notes
   const MIN_W = 220;               // below this, fall back to inline notes
-  const MAX_W = 380;
+  const MAX_W = 520;
   const STACK_GAP = 10;            // min vertical gap between stacked cards
 
   const store = chrome.storage.local;
