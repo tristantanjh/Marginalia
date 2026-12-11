@@ -474,7 +474,10 @@
         labels: [...new Set(ls)],
       };
     });
-    const next = [...doc.querySelectorAll('#gs_n a[href]')].map((a) => startOf(a.getAttribute('href'))).filter((s) => s > start);
+    // Page links: <a href> on desktop, buttons with onclick in some layouts.
+    const pager = doc.querySelectorAll('#gs_n a[href], #gs_nm [href], #gs_nm [onclick], #gs_n [onclick], .gs_btnPR[onclick]');
+    const next = [...pager].map((a) => startOf(a.getAttribute('href') || a.getAttribute('onclick')))
+      .filter((s) => s > start);
     return {
       view, start, labels, items,
       hasSidebar: side.length > 0,
@@ -538,7 +541,9 @@
     if (view === '5') return; // Trash
     if (view) {
       const page = readLibraryPage(document, location.href);
-      const all = page.start === 0 && page.nextStart == null && !page.filtered;
+      // Only a short first page with no pager is surely the whole view: treating a
+      // page as complete marks every paper not on it as unsaved / unlabelled.
+      const all = page.start === 0 && page.nextStart == null && !page.filtered && page.items.length < 10;
       updateLibrary((lib) => {
         if (page.hasSidebar) lib.labels = page.labels;
         else Object.assign(lib.labels, page.labels);
@@ -581,45 +586,75 @@
     const now = Date.now();
     // Without the date-added order yet (rank), read now rather than in 30 minutes.
     const due = !lib.rankedAt || now - (lib.fullSyncAt || 0) >= FULL_SYNC_EVERY;
-    if (!due || now - (lib.fullSyncTry || 0) < (lib.rankedAt ? 5 * 60 * 1000 : 60 * 1000)) return;
+    // After a failed or cut-short read, wait 5 minutes: asking sooner invites more captchas.
+    if (!due || now - (lib.fullSyncTry || 0) < 5 * 60 * 1000) return;
     fullSyncing = true;
     try {
       await updateLibrary((l) => { l.fullSyncTry = now; });
       const all = await fetchView('1');
-      if (!all) return;
+      if (!all.complete) {
+        // Cut short (captcha, offline…): keep what was read, but don't treat
+        // papers it didn't reach as unsaved.
+        if (all.items.length) await updateLibrary((l) => applyLibraryItems(l, '1', all.items, false));
+        return;
+      }
       const reading = await fetchView('6');
       await updateLibrary((l) => {
         if (all.labels) l.labels = all.labels;
-        applyLibraryItems(l, '1', all.items, true, reading && new Set(reading.items.map((i) => i.did)));
+        applyLibraryItems(l, '1', all.items, true, reading.complete ? new Set(reading.items.map((i) => i.did)) : undefined);
         l.fullSyncAt = Date.now();
       });
-    } catch {
+    } catch (e) {
       // Offline, signed out, or Scholar asked for a captcha: try again later.
+      console.warn('[Marginalia] Reading My library failed:', e);
     } finally {
       fullSyncing = false;
     }
   }
 
+  // Every paper in a view, page by page. Doesn't rely on finding Scholar's pager:
+  // it keeps asking for the next page until one comes back empty or adds nothing new.
+  // { items, labels, complete }: complete is false if the read was cut short.
   async function fetchView(view) {
     const items = [];
+    const seen = new Set();
     let labels = null;
     let start = 0;
-    for (let n = 0; n < 100; n++) {
+    const partial = (why) => {
+      console.warn(`[Marginalia] Reading My library (view ${view}) stopped at start=${start}: ${why}. ` +
+        `Got ${items.length} papers; will try again in 5 minutes.`);
+      return { items, labels, complete: false };
+    };
+    for (let n = 0; n < 1000; n++) {
       if (n) await new Promise((res) => setTimeout(res, 1500));
-      if (!alive()) return null;
+      if (!alive()) return partial('extension was reloaded');
       const url = `${location.origin}/scholar?scilib=${view}&start=${start}`;
       const res = await fetch(url, { credentials: 'include' });
-      if (!res.ok || new URL(res.url).pathname !== '/scholar') return null;
-      const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
-      if (!doc.querySelector('#gs_bdy_sb')) return null; // captcha or sign-in page
+      if (!res.ok) return partial(`HTTP ${res.status}`);
+      if (new URL(res.url).pathname !== '/scholar') return partial(`redirected to ${res.url}`);
+      const html = await res.text();
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      if (isCaptcha(doc, html)) return partial('Scholar asked for a captcha');
       const page = readLibraryPage(doc, url);
+      if (!page.hasSidebar && !page.items.length) {
+        // Past the last page Scholar may show neither; on the first page that means
+        // we can't tell what this is (signed out?), so don't trust it.
+        if (n) break;
+        return partial('page had neither results nor the label sidebar (signed out?)');
+      }
       if (!labels && page.hasSidebar) labels = page.labels;
-      items.push(...page.items);
-      if (page.nextStart == null || !page.items.length) return { items, labels };
-      start = page.nextStart;
+      const fresh = page.items.filter((it) => !seen.has(it.did));
+      if (!fresh.length) break;
+      for (const it of fresh) { seen.add(it.did); items.push(it); }
+      start = Math.max(page.nextStart ?? 0, start + page.items.length);
+      if (n === 999) return partial('more than 1000 pages');
     }
-    return null;
+    console.info(`[Marginalia] Read My library (view ${view}): ${items.length} papers.`);
+    return { items, labels, complete: true };
   }
+
+  const isCaptcha = (doc, html) => !!doc.querySelector('#gs_captcha_ccl, #gs_captcha_f, #captcha-form, .g-recaptcha') ||
+    /recaptcha|unusual traffic/i.test(html);
 
   // ---------- Looking up single papers in My library ----------
   // Labels picked in Scholar's Save dialog don't show on search pages, and a paper
@@ -635,8 +670,8 @@
     const res = await fetch(url, { credentials: 'include' });
     if (!res.ok || new URL(res.url).pathname !== '/scholar') return;
     const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
-    if (!doc.querySelector('#gs_bdy_sb')) return; // captcha or sign-in page
     const page = readLibraryPage(doc, url);
+    if (!page.hasSidebar && !page.items.length) return; // captcha or sign-in page
     const t = normTitle(p.title);
     const hits = page.items.filter((it) => p.ids.includes(it.did) || p.ids.includes(it.lid) ||
       (p.cluster && it.cluster === p.cluster) || (t.length >= 20 && normTitle(it.title) === t));
