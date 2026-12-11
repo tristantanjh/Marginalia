@@ -353,6 +353,7 @@ async function loadNotes() {
   trees = {};
   for (const [k, v] of Object.entries(all)) if (k.startsWith(F.KEY)) trees[k.slice(F.KEY.length)] = F.normalize(v);
   openKeys = new Set(all[OPEN_KEY] || []);
+  stars = all[STAR_KEY] || {};
   sort = { by: 'custom', dir: 'asc', notesOnly: false, ...(all[SORT_KEY] || {}) };
   updateSortBar();
   settings = { visible: true, autoPanel: true, detect: true, ...(all[SETTINGS_KEY] || {}) };
@@ -373,6 +374,25 @@ const OPEN_KEY = 'treeOpen';  // which labels and folders are expanded
 let library = { labels: {}, items: {} };
 let trees = {};               // labelId -> folder tree
 let openKeys = new Set();
+
+// Starred papers: local key `favorites` { paperKey: true }, shown in a ★ Starred group on top.
+const STAR_KEY = 'favorites';
+let stars = {};
+const starKey = (p) => p.did || p.note?.id || '';
+const isStarred = (p) => !!stars[starKey(p)];
+function toggleStar(p) {
+  const k = starKey(p);
+  if (!k) return;
+  const next = { ...stars };
+  if (next[k]) delete next[k];
+  else {
+    next[k] = Date.now();
+    if (!Object.keys(stars).length) { openKeys.add('G:starred'); local.set({ [OPEN_KEY]: [...openKeys] }); }
+  }
+  stars = next;
+  local.set({ [STAR_KEY]: stars });
+  renderList();
+}
 
 const normTitle = (t) => (t || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '');
 const noteCluster = (n) => n.cluster || (n.scholarUrl || '').match(/[?&]cluster=(\d+)/)?.[1] || '';
@@ -419,6 +439,10 @@ function buildGroups() {
       else group('L' + l, names[l], 0, l).papers.push(p);
     }
   }
+  // ★ Starred: every starred paper once, whichever label or folder it sits in.
+  const starred = new Map();
+  for (const g of groups.values()) for (const p of g.papers) if (isStarred(p) && !starred.has(starKey(p))) starred.set(starKey(p), p);
+  if (starred.size) group('starred', 'Starred', -1).papers.push(...starred.values());
   for (const g of groups.values()) g.papers = sortedPapers(g.papers);
   return [...groups.values()].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
 }
@@ -541,7 +565,7 @@ function renderList() {
   let total = 0, shown = 0, anyFolders = false, anyLabels = false;
 
   for (const g of buildGroups()) {
-    total += g.papers.length;
+    if (g.key !== 'starred') total += g.papers.length;
     const filtering = !!q || !!sort.notesOnly;
     const vis = g.papers.filter((p) => (!sort.notesOnly || p.note) && (!q || matches(p, q)));
     if (filtering && !vis.length) continue;
@@ -549,7 +573,7 @@ function renderList() {
     const key = 'G:' + g.key;
     const open = !!q || openKeys.has(key);
     const head = rowEl({
-      kind: g.label ? 'label' : 'group', depth: 0, open, icon: g.label === '6' ? '📚' : g.label ? '🏷' : '•',
+      kind: g.label ? 'label' : 'group', depth: 0, open, icon: g.key === 'starred' ? '⭐' : g.label === '6' ? '📚' : g.label ? '🏷' : '•',
       name: g.name, count: vis.length, cls: (g.label ? 'label' : 'label plain') + (vis.some(isCurrent) ? ' has-current' : ''),
       data: { label: g.label || '', toggle: key },
       action: g.label ? { text: '＋📁', title: 'New folder', fn: () => newFolder(g.label, '') } : null,
@@ -688,6 +712,15 @@ function paperEl(p, { depth, label, container, tree }) {
     }
   }
   li.append(Object.assign(document.createElement('span'), { className: 'st', textContent: p.note ? '✎' : '＋' }));
+  if (starKey(p)) {
+    const on = isStarred(p);
+    const star = Object.assign(document.createElement('button'), {
+      type: 'button', className: 'star' + (on ? ' on' : ''), textContent: on ? '★' : '☆',
+      title: on ? 'Remove from Starred' : 'Star this paper',
+    });
+    star.addEventListener('click', (ev) => { ev.stopPropagation(); toggleStar(p); });
+    li.append(star);
+  }
   const more = Object.assign(document.createElement('button'), { type: 'button', className: 'act', textContent: '⋯', title: 'Paper options' });
   more.addEventListener('click', (ev) => { ev.stopPropagation(); paperMenu(p, label, container, ev); });
   li.append(more);
@@ -809,6 +842,7 @@ function folderMenu(label, fid, ev) {
 function paperMenu(p, label, container, ev) {
   const items = [
     { text: p.note ? '✎ Open note' : '＋ Write a note', fn: () => openPaper(p) },
+    { text: isStarred(p) ? '☆ Remove star' : '★ Star this paper', fn: () => toggleStar(p) },
     { text: '↗ Open on Google Scholar', fn: () => window.open(scholarLink(p.note || { ...p.it, scholarUrl: scholarOrigin() }), '_blank') },
   ];
   if (label && container != null) {
@@ -1058,6 +1092,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     chosen = null;
     refreshTab();
   }
+  if (STAR_KEY in changes) { stars = changes[STAR_KEY].newValue || {}; renderList(); }
   if (Object.keys(changes).some((k) => k.startsWith(PREFIX) || k === SETTINGS_KEY)) loadNotes();
   else {
     let tree = false;

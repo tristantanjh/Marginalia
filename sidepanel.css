@@ -299,3 +299,9 @@ h1 { margin: 0; font-size: 15px; }
 #p-status.warn { color: #8a5a00; }
 #p-status a { color: #1a5fb4; }
 #p-status .ps-btn { padding: 1px 8px; font-size: 12px; margin-left: 4px; }
+
+/* Star toggle on paper rows: always visible when starred, on hover otherwise */
+.row .star { flex: none; border: 0; background: none; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; color: #999; visibility: hidden; }
+.row:hover .star, .row:focus-within .star, .row .star.on { visibility: visible; }
+.row .star.on { color: #e0a800; }
+.row .star:hover { color: #c48a00; }
