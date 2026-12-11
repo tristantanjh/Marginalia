@@ -10,6 +10,7 @@
   const MIN_W = 220;               // below this, fall back to inline notes
   const MAX_W = 520;
   const STACK_GAP = 10;            // min vertical gap between stacked cards
+  const MIN_H = 90;                // a card is never capped shorter than this
 
   const store = chrome.storage.local;
   const settings = { visible: true };
@@ -205,6 +206,7 @@
       : '＋ Full notes';
     applyCollapsed(id);
     updateDate(id);
+    requestLayout(); // re-checks the size cap and the fade
   }
 
   // The formatted summary as DOM nodes (only bold, italic, underline, lists, paragraphs,
@@ -704,27 +706,40 @@
     let prevBottom = -Infinity;
 
     const placed = new Set(); // a note can match several results (versions): card goes by the first
-    for (const r of results) {
+    results.forEach((r, i) => {
       const id = noteIdOf(r);
       const card = cards.get(id);
-      if (!card || placed.has(id)) continue;
+      if (!card || placed.has(id)) return;
       placed.add(id);
 
       if (side) {
         if (card.parentNode !== layer) layer.appendChild(card);
         card.classList.remove('gsn-inline');
-        const rTop = r.getBoundingClientRect().top + window.scrollY;
+        const rect = r.getBoundingClientRect();
+        const rTop = rect.top + window.scrollY;
         const top = Math.max(rTop, prevBottom + STACK_GAP);
+        // Keep the card beside its own paper: no taller than the space down to
+        // the next result, so it never pushes the next note down.
+        const next = results[i + 1];
+        const limit = next ? next.getBoundingClientRect().top + window.scrollY - STACK_GAP : rTop + rect.height;
         card.style.left = left + 'px';
         card.style.top = top + 'px';
         card.style.width = width + 'px';
+        card.style.maxHeight = Math.max(MIN_H, limit - top) + 'px';
         prevBottom = top + card.offsetHeight;
       } else {
         if (card.parentNode !== r) r.appendChild(card);
         card.classList.add('gsn-inline');
-        card.style.left = card.style.top = card.style.width = '';
+        card.style.left = card.style.top = card.style.width = card.style.maxHeight = '';
       }
-    }
+      markClipped(card);
+    });
+  }
+
+  // Fade the bottom of the summary only when it doesn't all fit.
+  function markClipped(card) {
+    const s = card.querySelector('.gsn-summary');
+    if (s) s.classList.toggle('gsn-clipped', s.scrollHeight > s.clientHeight + 1);
   }
 
   function applyVisibility() {

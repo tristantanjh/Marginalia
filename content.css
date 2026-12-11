@@ -21,7 +21,13 @@
   font: 13px/1.45 Arial, sans-serif;
   color: #222;
   transition: box-shadow 0.15s;
+  /* Header, folders and footer keep their size; the summary shrinks to fit the
+     card's max-height (set by the layout to the space beside the paper). */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
+.gsn-head, .gsn-path, .gsn-foot { flex: none; }
 
 .gsn-card:focus-within {
   border-color: #d9c46a;
@@ -76,17 +82,29 @@
 
 .gsn-collapsed .gsn-body { display: none; }
 
-.gsn-body { cursor: pointer; border-radius: 0 0 8px 8px; }
+.gsn-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  border-radius: 0 0 8px 8px;
+}
 .gsn-body:hover { background: #fff6d6; }
 
 .gsn-summary {
   padding: 8px 10px 6px;
   white-space: pre-wrap;
   word-wrap: break-word;
-  max-height: 11.6em;           /* ~8 lines, then fade */
+  flex: 0 1 auto;
+  min-height: 1.45em;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, #000 80%, transparent);
-          mask-image: linear-gradient(to bottom, #000 80%, transparent);
+}
+.gsn-inline .gsn-summary { max-height: 7.25em; }   /* under the result: 5 lines */
+/* Cut off: fade the last couple of lines out. */
+.gsn-summary.gsn-clipped {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.4em), transparent);
+          mask-image: linear-gradient(to bottom, #000 calc(100% - 2.4em), transparent);
 }
 .gsn-summary.gsn-empty { color: #b3a56b; font-style: italic; }
 .gsn-summary.gsn-rich { white-space: normal; }
