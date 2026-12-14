@@ -68,7 +68,7 @@ After you change any file, click the reload icon on the extension card, then ref
 
 ## Sync between computers
 
-Notes sync through your Chrome profile (`chrome.storage.sync`). For this to work:
+Notes, folders and starred papers sync through your Chrome profile (`chrome.storage.sync`). For this to work:
 
 - Be signed in to Chrome with sync on, including **Extensions** (Settings → You and Google → Sync → Manage what you sync).
 - Load the extension from this same folder on each computer (copy it or clone it). `manifest.json` contains a fixed `key`, so the extension ID (`fcibdchbcaaagkccieeifkedoaklejcd`) is the same everywhere, and sync only works between copies with the same ID.

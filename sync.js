@@ -341,7 +341,89 @@
     if (fdirty.size) scheduleFolders(0);
   }
 
-  const ready = reconcileFolders().catch((err) => log('Sync error (folders):', String(err?.message || err))).then(() => reconcile()).catch(async (err) => {
+  // ---------- starred papers ----------
+  //   local  favorites      { paperKey: starredAt }   (side panel's working copy)
+  //   local  favoritesOff   { paperKey: unstarredAt } removals, so they spread instead of being re-added
+  //   sync   fvh            { c (chunk count), h (hash) }
+  //   sync   fvc:<i>        { on, off } as JSON, in chunks under the 8 KB item limit
+  // Merged per paper: the later of starredAt / unstarredAt wins. Removals older than 180 days are dropped.
+
+  const FAV = 'favorites';
+  const FAV_OFF = 'favoritesOff';
+  const FVHEAD = 'fvh';
+  const FVCHUNK = 'fvc:';
+  const OFF_KEEP = 180 * 24 * 3600 * 1000;
+  let favTimer = null;
+
+  const time = (v) => (typeof v === 'number' ? v : v ? 1 : 0); // older entries were `true`
+  const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1)));
+  const same = (a, b) => JSON.stringify(sorted(a || {})) === JSON.stringify(sorted(b || {}));
+
+  function favFrom(S) {
+    const head = S[FVHEAD];
+    if (!head) return null;
+    let s = '';
+    for (let i = 0; i < head.c; i++) {
+      const c = S[FVCHUNK + i];
+      if (typeof c !== 'string') return 'partial';
+      s += c;
+    }
+    if (hash(s) !== head.h) return 'partial';
+    try { return JSON.parse(s); } catch { return null; }
+  }
+
+  function favItems(data) {
+    const s = JSON.stringify(data);
+    const chunks = [];
+    for (let pos = 0; pos < s.length;) {
+      let len = Math.min(7000, s.length - pos);
+      const key = FVCHUNK + chunks.length;
+      while (len > 1 && itemBytes(key, s.slice(pos, pos + len)) > ITEM_MAX) len = Math.floor(len * 0.8);
+      chunks.push(s.slice(pos, pos + len));
+      pos += len;
+    }
+    const items = { [FVHEAD]: { c: chunks.length, h: hash(s) } };
+    chunks.forEach((c, i) => { items[FVCHUNK + i] = c; });
+    return items;
+  }
+
+  // Merge local and sync both ways; writes only what differs, so it settles after one round.
+  async function syncFavorites() {
+    favTimer = null;
+    const [L, S] = await Promise.all([LOCAL.get([FAV, FAV_OFF]), SYNC.get(null)]);
+    const remote = favFrom(S);
+    if (remote === 'partial') return; // the change listener calls again once all chunks arrive
+    const lOn = L[FAV] || {}, lOff = L[FAV_OFF] || {};
+    const rOn = remote?.on || {}, rOff = remote?.off || {};
+    const cutoff = Date.now() - OFF_KEEP;
+    const on = {}, off = {};
+    for (const k of new Set([...Object.keys(lOn), ...Object.keys(lOff), ...Object.keys(rOn), ...Object.keys(rOff)])) {
+      const tOn = Math.max(time(lOn[k]), time(rOn[k]));
+      const tOff = Math.max(time(lOff[k]), time(rOff[k]));
+      if (tOn > tOff) on[k] = tOn;
+      else if (tOff > cutoff) off[k] = tOff;
+    }
+    if (!same(on, lOn) || !same(off, lOff)) await LOCAL.set({ [FAV]: on, [FAV_OFF]: off });
+    if (!remote || !same(on, rOn) || !same(off, rOff)) {
+      const items = favItems({ on: sorted(on), off: sorted(off) });
+      try {
+        await SYNC.set(items);
+        const old = S[FVHEAD]?.c || 0;
+        const c = items[FVHEAD].c;
+        if (old > c) await SYNC.remove(Array.from({ length: old - c }, (_, i) => FVCHUNK + (c + i)));
+      } catch (err) {
+        if (reasonOf(err) === 'rate') return scheduleFavorites(RATE_RETRY);
+        log('Sync: could not sync starred papers:', String(err?.message || err));
+      }
+    }
+  }
+
+  function scheduleFavorites(ms = PUSH_DELAY) {
+    clearTimeout(favTimer);
+    favTimer = setTimeout(() => { pushing = pushing.then(syncFavorites, syncFavorites); }, ms);
+  }
+
+  const ready = syncFavorites().catch((err) => log('Sync error (starred):', String(err?.message || err))).then(() => reconcileFolders()).catch((err) => log('Sync error (folders):', String(err?.message || err))).then(() => reconcile()).catch(async (err) => {
     log('Sync error:', String(err?.message || err));
     await LOCAL.set({ syncStatus: { state: 'error', message: String(err?.message || err), unsynced: {} } });
   });
@@ -354,6 +436,7 @@
     if (area === 'local') {
       let retryUnsynced = false;
       for (const [k, { newValue }] of Object.entries(changes)) {
+        if (k === FAV || k === FAV_OFF) { scheduleFavorites(); continue; }
         if (k.startsWith(FLOCAL)) {
           if (newValue) { fdirty.add(k.slice(FLOCAL.length)); scheduleFolders(); }
           continue;
@@ -382,6 +465,7 @@
     }
 
     if (area === 'sync') {
+      if (Object.keys(changes).some((k) => k === FVHEAD || k.startsWith(FVCHUNK))) scheduleFavorites(0);
       const flabels = new Set();
       for (const k of Object.keys(changes)) {
         if (k.startsWith(FHEAD)) flabels.add(k.slice(FHEAD.length));

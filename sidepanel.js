@@ -375,22 +375,26 @@ let library = { labels: {}, items: {} };
 let trees = {};               // labelId -> folder tree
 let openKeys = new Set();
 
-// Starred papers: local key `favorites` { paperKey: true }, shown in a ★ Starred group on top.
+// Starred papers: local key `favorites` { paperKey: starredAt }, shown in a ★ Starred group on top.
+// `favoritesOff` { paperKey: unstarredAt } remembers removals so sync.js can merge across computers.
 const STAR_KEY = 'favorites';
+const STAR_OFF_KEY = 'favoritesOff';
 let stars = {};
 const starKey = (p) => p.did || p.note?.id || '';
 const isStarred = (p) => !!stars[starKey(p)];
-function toggleStar(p) {
+async function toggleStar(p) {
   const k = starKey(p);
   if (!k) return;
   const next = { ...stars };
-  if (next[k]) delete next[k];
+  const off = (await local.get(STAR_OFF_KEY))[STAR_OFF_KEY] || {};
+  if (next[k]) { delete next[k]; off[k] = Date.now(); }
   else {
     next[k] = Date.now();
+    delete off[k];
     if (!Object.keys(stars).length) { openKeys.add('G:starred'); local.set({ [OPEN_KEY]: [...openKeys] }); }
   }
   stars = next;
-  local.set({ [STAR_KEY]: stars });
+  local.set({ [STAR_KEY]: stars, [STAR_OFF_KEY]: off });
   renderList();
 }
 
