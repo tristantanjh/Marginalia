@@ -599,6 +599,9 @@ function renderList() {
     renderContainer(list, g.label, tree, '', 1, inLabel, visible, !!q);
   }
 
+  const raw = $('search').value.replace(/\s+/g, ' ').trim();
+  if (raw) renderWeb(list, raw);
+
   $('sort-tip').hidden = sort.by !== 'added' ||
     Object.values(library.items || {}).some((it) => it.saved && (it.rank != null || it.savedAt));
   $('tree-wrap').scrollTop = scroll;
@@ -733,7 +736,7 @@ function paperEl(p, { depth, label, container, tree }) {
   return li;
 }
 
-const openPaper = (p) => (p.note ? chooseNote(p.note) : chooseItem(p.it));
+const openPaper = (p) => (p.open ? p.open() : p.note ? chooseNote(p.note) : chooseItem(p.it));
 
 // Expand / collapse
 $('list').addEventListener('click', (e) => {
@@ -747,6 +750,67 @@ $('list').addEventListener('click', (e) => {
 });
 
 $('search').addEventListener('input', () => renderList());
+$('search').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  const q = $('search').value.replace(/\s+/g, ' ').trim();
+  if (q) searchWeb(q);
+});
+
+// ---------- Searching Google Scholar from the panel ----------
+// Below your own papers, the search box offers a Scholar search: pick any result
+// to write its note here, whatever page the tab is on. The note is keyed like a
+// note written on Scholar, so it shows beside that result there too.
+
+let web = null; // { q, status: 'busy'|'ok'|'blocked'|'error'|'noaccess', results }
+
+async function searchWeb(q) {
+  // Ask for access first, while the click/Enter still counts as the user's gesture.
+  if (!(await Finder.requestAccess())) { web = { q, status: 'noaccess' }; return renderList(); }
+  web = { q, status: 'busy' };
+  renderList();
+  const r = await Finder.searchNow(q, scholarOrigin());
+  if (web?.q !== q) return; // a newer search started meanwhile
+  web = { q, ...r };
+  renderList();
+}
+
+function renderWeb(list, q) {
+  const cur = web?.q === q ? web : null;
+  list.append(rowEl({ kind: 'group', depth: 0, open: true, icon: '🔍', name: 'Google Scholar', cls: 'label plain web' }));
+  const hint = (name) => list.append(rowEl({ kind: 'hint', depth: 1, cls: 'hint', name }));
+  if (!cur) {
+    const go = rowEl({ kind: 'web', depth: 1, icon: '↵', name: `Search Google Scholar for “${q}”`, cls: 'web-go' });
+    go.addEventListener('click', () => searchWeb(q));
+    list.append(go);
+    return;
+  }
+  if (cur.status === 'busy') return hint('Searching…');
+  if (cur.status === 'noaccess') return hint('Searching Scholar from here needs permission to read web pages. Press Enter to ask again.');
+  if (cur.status === 'blocked') {
+    const li = rowEl({ kind: 'hint', depth: 1, cls: 'hint', name: "Google Scholar wants to check you're not a robot. " });
+    li.append(Object.assign(document.createElement('a'), {
+      href: `${scholarOrigin()}/scholar?q=${encodeURIComponent(q)}`, target: '_blank', textContent: 'Open Scholar',
+    }), ', answer it, then press Enter again (or wait 15 minutes).');
+    return list.append(li);
+  }
+  if (cur.status !== 'ok') return hint("Couldn't reach Google Scholar. Press Enter to try again.");
+  if (!cur.results.length) return hint('No results on Google Scholar.');
+  for (const r of cur.results) {
+    const note = existingNote([r.id, r.did].filter(Boolean), r.cluster, { title: r.title }, r);
+    const p = note ? { note } : { it: { did: r.id, title: r.title, authors: r.authors, cluster: r.cluster } };
+    p.open = () => chooseResult(r, note);
+    list.append(paperEl(p, { depth: 1 }));
+  }
+}
+
+function chooseResult(r, note) {
+  if (note) return chooseNote(note);
+  chosen = {
+    id: r.id, chosen: true, focus: 'summary',
+    info: { title: r.title, authors: r.authors, url: r.url, cluster: r.cluster, scholarUrl: r.scholarUrl },
+  };
+  showPaper(chosen);
+}
 
 // ---------- Changing folders ----------
 

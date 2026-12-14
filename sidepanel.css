@@ -305,3 +305,8 @@ h1 { margin: 0; font-size: 15px; }
 .row:hover .star, .row:focus-within .star, .row .star.on { visibility: visible; }
 .row .star.on { color: #e0a800; }
 .row .star:hover { color: #c48a00; }
+
+/* ---------- Searching Google Scholar from the panel ---------- */
+.row.web { margin-top: 10px; }
+.row.web-go .nm { color: #1a5fb4; }
+.row.web-go:hover .nm { text-decoration: underline; }

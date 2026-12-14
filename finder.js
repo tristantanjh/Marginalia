@@ -172,11 +172,12 @@ const Finder = (() => {
       (normTitle(p.title).length >= 30 ? same[0] : null) || null;
   }
 
-  // { status: 'found', result } | { status: 'none' } | { status: 'blocked' } | { status: 'error' }
-  async function searchScholar(p, origin) {
+  // Scholar's first page of results for a query.
+  // { status: 'ok', results } | { status: 'blocked' } | { status: 'error' }
+  async function search(q, origin) {
     let res;
     try {
-      res = await fetch(`${origin}/scholar?q=${encodeURIComponent(p.title)}`, { credentials: 'include' });
+      res = await fetch(`${origin}/scholar?q=${encodeURIComponent(q)}`, { credentials: 'include' });
     } catch {
       return { status: 'error' };
     }
@@ -187,7 +188,24 @@ const Finder = (() => {
     if (doc.querySelector('#gs_captcha_ccl, #gs_captcha_f, .g-recaptcha') ||
       !doc.querySelector('#gs_res_ccl, #gs_bdy_sb, #gs_ab')) return { status: 'blocked' };
     const results = [...doc.querySelectorAll('.gs_r.gs_or[data-cid]')].map((r) => parseResult(r, origin));
-    const result = pickMatch(p, results);
+    return { status: 'ok', results: results.filter((r) => r.id && r.title) };
+  }
+
+  // Run a search the user asked for, unless Scholar recently showed a robot check.
+  async function searchNow(q, origin) {
+    const { scholarBlockedUntil } = await session.get('scholarBlockedUntil');
+    if (scholarBlockedUntil > Date.now()) return { status: 'blocked' };
+    const r = await search(q, origin);
+    if (r.status === 'ok') await session.remove('scholarBlockedUntil');
+    else if (r.status === 'blocked') await session.set({ scholarBlockedUntil: Date.now() + 15 * 60000 });
+    return r;
+  }
+
+  // { status: 'found', result } | { status: 'none' } | { status: 'blocked' } | { status: 'error' }
+  async function searchScholar(p, origin) {
+    const r = await search(p.title, origin);
+    if (r.status !== 'ok') return r;
+    const result = pickMatch(p, r.results);
     return result ? { status: 'found', result } : { status: 'none' };
   }
 
@@ -230,6 +248,6 @@ const Finder = (() => {
 
   return {
     hasAccess, requestAccess, isWebPage, isScholarUrl,
-    paperOnTab, lookup, provisionalId, sameTitle, surname, scholarFirstAuthor, normTitle,
+    paperOnTab, lookup, searchNow, provisionalId, sameTitle, surname, scholarFirstAuthor, normTitle,
   };
 })();
